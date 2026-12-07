@@ -20,6 +20,7 @@ public static class GlyphNativeText {
     }
     [StructLayout(LayoutKind.Sequential)] struct SIZE { public int x,y; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int x,y; }
+    [StructLayout(LayoutKind.Sequential)] struct XFORM { public float m11,m12,m21,m22,dx,dy; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int left,top,right,bottom; }
     [StructLayout(LayoutKind.Sequential)] struct ANALYSIS { public ushort flags,state; }
     [StructLayout(LayoutKind.Sequential)] struct ITEM { public int position; public ANALYSIS analysis; }
@@ -61,6 +62,10 @@ public static class GlyphNativeText {
     [DllImport("gdi32.dll")] static extern int SetTextCharacterExtra(IntPtr dc,int extra);
     [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc,ref BITMAPINFO info,uint usage,out IntPtr bits,IntPtr section,uint offset);
     [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [DllImport("gdi32.dll")] static extern int SaveDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool RestoreDC(IntPtr dc,int saved);
+    [DllImport("gdi32.dll")] static extern int SetGraphicsMode(IntPtr dc,int mode);
+    [DllImport("gdi32.dll")] static extern bool SetWorldTransform(IntPtr dc,ref XFORM transform);
     [DllImport("gdi32.dll")] static extern bool BeginPath(IntPtr dc);
     [DllImport("gdi32.dll")] static extern bool EndPath(IntPtr dc);
     [DllImport("gdi32.dll")] static extern bool AbortPath(IntPtr dc);
@@ -197,11 +202,19 @@ public static class GlyphNativeText {
         cache.Add(glyph,data);return data;
     }
     static string DrawTextOutline(IntPtr dc,string text,int width,int height,double sx) {
-        if(!BeginPath(dc)) throw new InvalidOperationException("Cannot capture the text layout outline.");
+        int saved=SaveDC(dc);
+        if(saved==0) throw new InvalidOperationException("Cannot save the GDI outline context.");
         try {
+            if(!BeginPath(dc)) throw new InvalidOperationException("Cannot capture the text layout outline.");
             var rect=new RECT {right=width,bottom=height};
             DrawText(dc,text,text.Length,ref rect,0x20);
             if(!EndPath(dc)) throw new InvalidOperationException("Cannot finish the text layout outline.");
+            // Read the stored path in smaller logical units after DrawText
+            // has chosen the font and placed its glyphs at printer scale.
+            const int subpixelsPerDot=16, gmAdvanced=2;
+            var transform=new XFORM {m11=1f/subpixelsPerDot,m22=1f/subpixelsPerDot};
+            int unitsPerDot=SetGraphicsMode(dc,gmAdvanced)!=0&&SetWorldTransform(dc,ref transform)?subpixelsPerDot:1;
+            double yScale=1.0/unitsPerDot,xScale=sx*yScale;
             int count=GetPath(dc,null,null,0);
             if(count<0||count>1000000) throw new InvalidDataException("Invalid GDI text layout outline.");
             var points=new POINT[count];var types=new byte[count];
@@ -222,23 +235,23 @@ public static class GlyphNativeText {
                         }
                         if(horizontal) {
                             if(right>left) {
-                                path.Append('M');path.Append(Number(left*sx));path.Append(' ');path.Append(Number(y));
-                                path.Append('L');path.Append(Number(right*sx));path.Append(' ');path.Append(Number(y));
-                                path.Append('L');path.Append(Number(right*sx));path.Append(' ');path.Append(Number(y+1));
-                                path.Append('L');path.Append(Number(left*sx));path.Append(' ');path.Append(Number(y+1));path.Append('Z');
+                                path.Append('M');path.Append(Number(left*xScale));path.Append(' ');path.Append(Number(y*yScale));
+                                path.Append('L');path.Append(Number(right*xScale));path.Append(' ');path.Append(Number(y*yScale));
+                                path.Append('L');path.Append(Number(right*xScale));path.Append(' ');path.Append(Number(y*yScale+1));
+                                path.Append('L');path.Append(Number(left*xScale));path.Append(' ');path.Append(Number(y*yScale+1));path.Append('Z');
                             }
                             i=end-1;continue;
                         }
                     }
                 }
                 if(type==6||type==2) {
-                    path.Append(type==6?'M':'L');path.Append(Number(points[i].x*sx));path.Append(' ');path.Append(Number(points[i].y));
+                    path.Append(type==6?'M':'L');path.Append(Number(points[i].x*xScale));path.Append(' ');path.Append(Number(points[i].y*yScale));
                 } else if(type==4) {
                     if(i+2>=count||(types[i+1]&6)!=4||(types[i+2]&6)!=4) throw new InvalidDataException("Invalid GDI cubic curve.");
                     path.Append('C');
                     for(int control=0;control<3;control++) {
                         if(control>0) path.Append(' ');
-                        path.Append(Number(points[i+control].x*sx));path.Append(' ');path.Append(Number(points[i+control].y));
+                        path.Append(Number(points[i+control].x*xScale));path.Append(' ');path.Append(Number(points[i+control].y*yScale));
                     }
                     i+=2;
                 } else throw new InvalidDataException("Unsupported GDI outline point.");
@@ -246,7 +259,7 @@ public static class GlyphNativeText {
                 if(path.Length>8*1024*1024) throw new InvalidDataException("The text layout outline exceeds its limit.");
             }
             return path.ToString();
-        } finally { AbortPath(dc); }
+        } finally { AbortPath(dc); RestoreDC(dc,saved); }
     }
     static string TextOutline(IntPtr dc,string text,List<Run> rasterRuns,ushort[] rawGlyphs,int baseline,int width,int height,int spacing,double sx) {
         if(text.Length==0) return "";

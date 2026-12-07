@@ -8,12 +8,219 @@ let tabsState = { tabs: [], activeTabId: null };
 let emptyTemplateState = null;
 let templateTabRestoreInProgress = false;
 let templateTabPersistTimer = null;
+let templateTabPersistAfter = 0;
 let templateTabsResizeObserver = null;
 let templateTabsDragState = null;
 let templateTabsSuppressClick = false;
 let templateTabMenuState = null;
 let pendingCloseTemplateTabsOperation = null;
 let pendingSaveAndCloseTemplateTabs = null;
+let templateTabRenameState = null;
+let templateTabTooltipState = null;
+let templateTabTooltipTimer = null;
+let templateTabTooltipElement = null;
+let templateTabTooltipObserver = null;
+
+// Read the same physical workspace dimensions as the Size panel, including
+// literal zero. ImageWidth/Height describe used bounds, not this workspace.
+function getTemplateTabMetadata(tab) {
+  const hasDocument = tab.id === tabsState.activeTabId
+    ? !!state.xmlDoc
+    : !!tab.templateState?.raw?.line2;
+  let editor = hasDocument ? state : {};
+  if (hasDocument && tab.id !== tabsState.activeTabId) {
+    try {
+      editor = JSON.parse(tab.templateState?.editorSnapshot || "{}");
+    } catch {
+      editor = {};
+    }
+  }
+  const dimension = (axis) => {
+    const subImage = editor?.subImage;
+    for (const value of [subImage?.[`workspace${axis}`], subImage?.[`max${axis}`], subImage?.[axis.toLowerCase()]]) {
+      if (value == null || value === "") continue;
+      const number = Number(value);
+      if (Number.isFinite(number) && number >= 0) return internalToMm(number);
+    }
+    return null;
+  };
+  return {
+    title: tab.title,
+    printerModel: getTopbarPrinterDetails(editor?.docMeta ?? {}).printerModel || "—",
+    widthMm: dimension("Width"),
+    heightMm: dimension("Height"),
+    objectCount: Array.isArray(editor?.fields) ? editor.fields.length : 0,
+    isDirty: !!tab.isDirty
+  };
+}
+
+function getTemplateTabElement(tabId) {
+  return [...elTemplateTabsList.querySelectorAll(".templateTab")]
+    .find((item) => item.dataset.templateTabId === tabId);
+}
+
+function hideTemplateTabTooltip() {
+  clearTimeout(templateTabTooltipTimer);
+  templateTabTooltipTimer = null;
+  templateTabTooltipState?.anchor.removeAttribute("aria-describedby");
+  templateTabTooltipState = null;
+  templateTabTooltipElement?.classList.add("hidden");
+  templateTabTooltipObserver?.disconnect();
+}
+
+function templateTabOverlaysBlocked() {
+  return !!templateTabsDragState || !!templateTabRenameState || !!templateTabMenuState
+    || !!document.querySelector(".modal:not(.hidden)");
+}
+
+function updateTemplateTabTooltip() {
+  if (!templateTabTooltipState || !templateTabTooltipElement) return;
+  const { tabId, anchor } = templateTabTooltipState;
+  const tab = tabsState.tabs.find((item) => item.id === tabId);
+  if (!tab || !anchor.isConnected || templateTabOverlaysBlocked()) {
+    hideTemplateTabTooltip();
+    return;
+  }
+  const metadata = getTemplateTabMetadata(tab);
+  const language = getCurrentUiLanguage();
+  const format = new Intl.NumberFormat(language === "ru" ? "ru-RU" : "en-US", { maximumFractionDigits: 2 });
+  const size = metadata.widthMm == null || metadata.heightMm == null
+    ? "—"
+    : `${format.format(metadata.widthMm)} × ${format.format(metadata.heightMm)} ${t("tabs.info.mm")}`;
+  const signature = JSON.stringify([metadata, language]);
+  if (templateTabTooltipState.signature !== signature) {
+    templateTabTooltipState.signature = signature;
+    const title = document.createElement("div");
+    title.className = "templateTabTooltip__title";
+    title.textContent = metadata.title;
+    const details = document.createElement("dl");
+    details.className = "templateTabTooltip__details";
+    for (const [label, value] of [
+      [t("tabs.info.printer"), metadata.printerModel],
+      [t("tabs.info.size"), size],
+      [t("tabs.info.objects"), format.format(metadata.objectCount)],
+      [t("tabs.info.changes"), t(metadata.isDirty ? "tabs.info.unsaved" : "tabs.info.saved")]
+    ]) {
+      const term = document.createElement("dt");
+      term.textContent = label;
+      const description = document.createElement("dd");
+      description.textContent = value;
+      details.append(term, description);
+    }
+    templateTabTooltipElement.replaceChildren(title, details);
+  }
+  const rect = anchor.getBoundingClientRect();
+  const card = templateTabTooltipElement.getBoundingClientRect();
+  const left = clamp(8, Math.max(8, window.innerWidth - card.width - 8), rect.left);
+  // Prefer below the strip, outside all of its buttons and overflow clipping.
+  const top = rect.bottom + card.height + 6 <= window.innerHeight - 8
+    ? rect.bottom + 6
+    : Math.max(8, rect.top - card.height - 6);
+  templateTabTooltipElement.style.left = `${Math.round(left)}px`;
+  templateTabTooltipElement.style.top = `${Math.round(top)}px`;
+}
+
+function scheduleTemplateTabTooltip(tabId, anchor) {
+  hideTemplateTabTooltip();
+  if (templateTabOverlaysBlocked()) return;
+  templateTabTooltipState = { tabId, anchor };
+  templateTabTooltipTimer = window.setTimeout(() => {
+    templateTabTooltipTimer = null;
+    if (!anchor.isConnected || templateTabOverlaysBlocked()) {
+      hideTemplateTabTooltip();
+      return;
+    }
+    if (!templateTabTooltipElement) {
+      templateTabTooltipElement = document.createElement("div");
+      templateTabTooltipElement.id = "templateTabTooltip";
+      templateTabTooltipElement.className = "templateTabTooltip hidden";
+      templateTabTooltipElement.setAttribute("role", "tooltip");
+      document.body.appendChild(templateTabTooltipElement);
+    }
+    templateTabTooltipElement.classList.remove("hidden");
+    anchor.setAttribute("aria-describedby", "templateTabTooltip");
+    updateTemplateTabTooltip();
+    templateTabTooltipObserver ??= new MutationObserver(() => {
+      if (document.querySelector(".modal:not(.hidden)")) hideTemplateTabTooltip();
+    });
+    // Observe only modal visibility while open; no polling or mousemove work.
+    templateTabTooltipObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    document.querySelectorAll(".modal").forEach((modal) => {
+      templateTabTooltipObserver.observe(modal, { attributes: true, attributeFilter: ["class"] });
+    });
+  }, 400);
+}
+
+function finishTemplateTabRename({ apply = true, restoreFocus = false } = {}) {
+  const rename = templateTabRenameState;
+  if (!rename) return;
+  templateTabRenameState = null;
+  const tab = tabsState.tabs.find((item) => item.id === rename.tabId);
+  const title = normalizeTemplateTabTitle(rename.input.value, "");
+  if (apply && title && tab && title !== tab.title) {
+    tab.title = title;
+    // A tab label is session metadata, outside XML, history and dirty state.
+    writeTemplateTabsToStorage();
+  }
+  rename.input.remove();
+  rename.item.classList.remove("is-renaming");
+  rename.item.style.width = "";
+  renderTemplateTabs();
+  if (restoreFocus) rename.item.querySelector(".templateTab__activate")?.focus({ preventScroll: true });
+}
+
+function startTemplateTabRename(tabId) {
+  finishTemplateTabsDrag({ snap: false });
+  hideTemplateTabTooltip();
+  closeTemplateTabMenu();
+  if (templateTabRenameState?.tabId === tabId) return;
+  finishTemplateTabRename();
+  const tab = tabsState.tabs.find((item) => item.id === tabId);
+  const item = getTemplateTabElement(tabId);
+  if (!tab || !item) return;
+  const title = item.querySelector(".templateTab__title");
+  const bounds = item.getBoundingClientRect();
+  const titleBounds = title.getBoundingClientRect();
+  item.style.width = `${bounds.width}px`;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "templateTab__rename";
+  input.value = tab.title;
+  input.setAttribute("aria-label", t("tabs.rename"));
+  input.style.font = getComputedStyle(title).font;
+  input.style.left = `${titleBounds.left - bounds.left}px`;
+  input.style.width = `${titleBounds.width}px`;
+  templateTabRenameState = { tabId, input, item };
+  item.classList.add("is-renaming");
+  item.appendChild(input);
+  input.addEventListener("pointerdown", (event) => event.stopPropagation());
+  input.addEventListener("dblclick", (event) => event.stopPropagation());
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      event.preventDefault();
+      finishTemplateTabRename({ apply: false, restoreFocus: true });
+    } else if (event.key === "Enter") {
+      event.stopPropagation();
+      event.preventDefault();
+      if (normalizeTemplateTabTitle(input.value, "")) {
+        finishTemplateTabRename({ restoreFocus: true });
+      } else {
+        input.setAttribute("aria-invalid", "true");
+      }
+    } else if (matchesPrimaryShortcut(event, "KeyS", "s")) {
+      finishTemplateTabRename();
+    }
+  });
+  input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+  input.addEventListener("blur", () => finishTemplateTabRename());
+  input.focus({ preventScroll: true });
+  input.select();
+}
 
 function getTemplateTabCloseIds(action, referenceTabId, tabs = tabsState.tabs) {
   const index = tabs.findIndex((tab) => tab.id === referenceTabId);
@@ -278,6 +485,29 @@ function migrateLegacyTemplateSnapshotCiffModel(snapshotText, rawLine2) {
       field.sourceName = rawFields.has(field.name) ? field.name : null;
       changed = true;
     }
+    const key = field.fldType === 'ComplexText' ? 'block' : field.fldType === 'Barcode' && field.sourceName != null ? 'barcode' : null;
+    if (key && !field[key] && typeof DOMParser === 'function' && typeof parseFieldNode === 'function') {
+      const sourceBlock = rawFields.get(field.sourceName ?? field.name);
+      const source = sourceBlock ? new DOMParser().parseFromString(sourceBlock, 'text/xml').documentElement : null;
+      const model = source && parseFieldNode(source)[key];
+      if (model && (key === 'block' || model.code128 || model.qr)) {
+        field[key] = model;
+        if (key === 'barcode') field.text = null;
+        changed = true;
+      }
+    }
+    const code = field.barcode?.code128;
+    const missingCodeOptions = code && field.sourceName != null
+      ? ["bearerBars", "bearerBox", "hGauge", "bearerSize", "qmSize"].filter(key => code[key] === undefined) : [];
+    if (missingCodeOptions.length && typeof DOMParser === "function" && typeof parseFieldNode === "function") {
+      const sourceBlock = rawFields.get(field.sourceName);
+      const source = sourceBlock ? new DOMParser().parseFromString(sourceBlock, "text/xml").documentElement : null;
+      const imported = source && parseFieldNode(source).barcode?.code128;
+      if (imported) {
+        for (const key of missingCodeOptions) code[key] = imported[key];
+        changed = true;
+      }
+    }
     const dataMatrix = field.barcode?.dataMatrix;
     if (dataMatrix && typeof dataMatrix.structureDirty !== "boolean") {
       const sourceBlock = rawFields.get(field.sourceName ?? field.name) || null;
@@ -320,7 +550,9 @@ function createPersistedTemplateFingerprint(templateState) {
         calcData: field.calcData,
         data: field.data,
         text: field.text,
-        barcode: field.barcode
+        barcode: field.barcode,
+        ...(field.graphic ? { graphic: field.graphic } : {}),
+        ...(field.block ? { block: field.block } : {})
       })),
       selectedName: restored.selectedName,
       selectedNames: Array.isArray(restored.selectedNames)
@@ -442,6 +674,52 @@ function getActiveTemplateTab() {
   return tabsState.tabs.find((tab) => tab.id === tabsState.activeTabId) ?? null;
 }
 
+function getPrinterTemplateTabs() {
+  return tabsState.tabs.map(tab => {
+    const active = tab.id === tabsState.activeTabId;
+    const raw = active ? state : tab.templateState?.raw;
+    return { id: tab.id, name: buildTemplateDownloadFilename(tab.title) || "template.ciff",
+      active, dirty: !!tab.isDirty, hasDocument: !!(raw?.line1 && raw?.line2) };
+  });
+}
+
+function prepareTemplateTabForPrinter(tabId) {
+  const tab = tabsState.tabs.find(item => item.id === tabId);
+  if (!tab) throw new Error(getCurrentUiLanguage() === "ru" ? "Вкладка шаблона уже закрыта." : "The template tab has been closed.");
+  const active = tab.id === tabsState.activeTabId;
+  const raw = active ? state : tab.templateState?.raw;
+  const snapshot = active ? snapshotState() : tab.templateState?.editorSnapshot;
+  if (!raw?.line1 || !raw?.line2 || !snapshot) throw new Error(getCurrentUiLanguage() === "ru" ? "Сначала откройте или создайте шаблон." : "Open or create a template first.");
+  const liveState = state;
+  const wasRestoring = templateTabRestoreInProgress;
+  try {
+    templateTabRestoreInProgress = true;
+    // Serialize a detached state synchronously. Never switch tabs, replace
+    // their snapshots/history, render a background document, or mark it saved.
+    state = { ...liveState, line1: raw.line1, line2: raw.line2,
+      xmlText: raw.xmlText, lineEnding: raw.lineEnding, xmlDoc: parseTemplateTabXmlDocument(raw) };
+    restoreFromSnapshot(snapshot, { render: false });
+    return prepareTemplateForPrinter(buildTemplateDownloadFilename(tab.title));
+  } finally { state = liveState; templateTabRestoreInProgress = wasRestoring; }
+}
+
+function captureTemplateTabForHistory(tabId) {
+  const tab = tabsState.tabs.find(item => item.id === tabId);
+  if (!tab) throw new Error('Template tab not found.');
+  const raw = tab.id === tabsState.activeTabId ? state : tab.templateState?.raw;
+  const snapshot = tab.id === tabsState.activeTabId ? snapshotState() : tab.templateState?.editorSnapshot;
+  if (!raw?.line1 || !raw?.line2 || !snapshot) throw new Error('No template.');
+  const liveState = state, wasRestoring = templateTabRestoreInProgress;
+  try {
+    templateTabRestoreInProgress = true;
+    state = { ...liveState, line1: raw.line1, line2: raw.line2,
+      xmlText: raw.xmlText, lineEnding: raw.lineEnding, xmlDoc: parseTemplateTabXmlDocument(raw) };
+    restoreFromSnapshot(snapshot, { render: false });
+    return { name: buildTemplateDownloadFilename(tab.title), xml: patchXmlLosslessV2() };
+  } finally { state = liveState; templateTabRestoreInProgress = wasRestoring; }
+}
+globalThis.captureTemplateTabForHistory = captureTemplateTabForHistory;
+
 function getTopbarPrinterDetails(docMeta = state.docMeta) {
   const designedFor = String(docMeta?.designedFor ?? "").trim();
   const designedForMatch = designedFor.match(/^(.*?)(?:\s*-\s*(Intermittent|Continuous))$/i);
@@ -483,9 +761,9 @@ function updateTopbarDocumentInfo() {
   metaElement.textContent = metaParts.join(" · ") || "—";
 }
 
-function createCurrentTemplateContentFingerprint() {
+function createCurrentTemplateContentFingerprint(snapshot = null) {
   if (!state.xmlDoc || !state.line1 || !state.line2) return "__empty_template__";
-  const editorState = JSON.parse(snapshotState());
+  const editorState = JSON.parse(snapshot ?? snapshotState());
   // Raw XML is already included below. Snapshot bookkeeping must not change
   // the content fingerprint of a saved tab restored from an older session.
   delete editorState.sourceXml;
@@ -514,21 +792,33 @@ function captureCurrentTemplateView() {
   };
 }
 
-function captureCurrentTemplateState() {
-  return attachTemplateStateSnapshotSources({
-    raw: {
-      xmlText: state.xmlText ?? "",
-      line1: state.line1 ?? "",
-      line2: state.line2 ?? "",
-      lineEnding: state.lineEnding ?? "\r\n"
-    },
-    editorSnapshot: snapshotState(),
+function captureCurrentTemplateState(snapshot = snapshotState()) {
+  const raw = {
+    xmlText: state.xmlText ?? "",
+    line1: state.line1 ?? "",
+    line2: state.line2 ?? "",
+    lineEnding: state.lineEnding ?? "\r\n"
+  };
+  // Live snapshots already carry their own XML and current geometry. Older
+  // entries can still occur in a mixed history and need the source upgrade.
+  const withSource = text => {
+    let entry;
+    try { entry = JSON.parse(text); } catch { return text; }
+    if (entry?.sourceXml != null && (!entry.subImage ||
+        (Object.hasOwn(entry.subImage, "yRes") && (!entry.docMeta || entry.docMeta.units != null)))) {
+      return text;
+    }
+    return attachTemplateSnapshotSourceXml(text, raw);
+  };
+  return {
+    raw,
+    editorSnapshot: withSource(snapshot),
     history: {
-      undo: Array.isArray(history.undo) ? history.undo.slice() : [],
-      redo: Array.isArray(history.redo) ? history.redo.slice() : []
+      undo: Array.isArray(history.undo) ? history.undo.map(withSource) : [],
+      redo: Array.isArray(history.redo) ? history.redo.map(withSource) : []
     },
     view: captureCurrentTemplateView()
-  });
+  };
 }
 
 function captureActiveTemplateTab() {
@@ -536,8 +826,9 @@ function captureActiveTemplateTab() {
   const tab = getActiveTemplateTab();
   if (!tab) return null;
 
-  tab.templateState = captureCurrentTemplateState();
-  const fingerprint = createCurrentTemplateContentFingerprint();
+  const snapshot = snapshotState();
+  tab.templateState = captureCurrentTemplateState(snapshot);
+  const fingerprint = createCurrentTemplateContentFingerprint(snapshot);
   tab.isDirty = tab.savedFingerprint == null
     ? fingerprint !== "__empty_template__"
     : fingerprint !== tab.savedFingerprint;
@@ -557,6 +848,7 @@ function restoreTemplateTabState(tab) {
   const restoredDocument = parseTemplateTabXmlDocument(tab.templateState.raw ?? {});
   if (restoredDocument && typeof validateCiffGeometryForLoad === "function" &&
       !validateCiffGeometryForLoad(restoredDocument, { source: "tab" })) return false;
+  if (typeof cancelCanvasZoom === "function") cancelCanvasZoom();
   if (typeof clearPendingCanvasPlacement === "function") {
     clearPendingCanvasPlacement({ restoreStatus: false });
   }
@@ -595,16 +887,16 @@ function restoreTemplateTabState(tab) {
     if (elZoomLabel) elZoomLabel.textContent = `${zoomPct}%`;
     if (typeof syncZoomSliderUI === "function") syncZoomSliderUI();
     if (stage) {
-      stage.position({
+      stage.position(constrainStagePosition({
         x: Number.isFinite(Number(view.stageX)) ? Number(view.stageX) : 20,
         y: Number.isFinite(Number(view.stageY)) ? Number(view.stageY) : 20
-      });
+      }));
     }
     setMobilePanMode(!!view.mobilePanMode);
 
+    if (typeof updateStatusCursor === "function") updateStatusCursor(null);
     renderAll();
     updateUndoRedoButtons();
-    if (!state.xmlDoc && elStatusLeft) elStatusLeft.textContent = t("status.noTemplate");
     return true;
   } catch (error) {
     console.error("Failed to restore template tab:", error);
@@ -648,7 +940,9 @@ function ensureActiveTemplateTabVisible() {
       elTemplateTabsList.scrollLeft - (listRect.left - activeRect.left)
     );
   } else if (activeRect.right > listRect.right) {
-    elTemplateTabsList.scrollLeft += activeRect.right - listRect.right;
+    // Align to a tab boundary; mandatory scroll snapping can otherwise round
+    // a minimal right-edge adjustment backwards and leave the title clipped.
+    elTemplateTabsList.scrollLeft += activeRect.left - listRect.left;
   }
 }
 
@@ -714,6 +1008,8 @@ function initTemplateTabsMouseDrag() {
   elTemplateTabsList.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "mouse" || event.button !== 0) return;
     if (!event.target.closest(".templateTab")) return;
+    if (event.target.closest(".templateTab__close, .templateTab__rename") || templateTabRenameState) return;
+    hideTemplateTabTooltip();
     templateTabsDragState = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -729,6 +1025,8 @@ function initTemplateTabsMouseDrag() {
     if (!drag.isDragging && Math.abs(deltaX) < 5) return;
 
     if (!drag.isDragging) {
+      hideTemplateTabTooltip();
+      closeTemplateTabMenu();
       drag.isDragging = true;
       elTemplateTabsList.classList.add("is-dragging");
     }
@@ -761,6 +1059,7 @@ function updateTemplateTabMenuContent() {
   if (!elTemplateTabMenu) return;
   const source = templateTabMenuState?.source ?? "toolbar";
   const labels = {
+    rename: t("tabs.rename"),
     close: source === "context" ? t("tabs.closePlain") : t("tabs.closeCurrent"),
     "close-others": t("tabs.closeOthers"),
     "close-right": t("tabs.closeRight"),
@@ -774,18 +1073,24 @@ function updateTemplateTabMenuContent() {
   const referenceTabId = templateTabMenuState?.referenceTabId ?? tabsState.activeTabId;
   elTemplateTabMenu.querySelectorAll("[data-template-tab-action]").forEach((button) => {
     const action = button.dataset.templateTabAction;
-    button.disabled = getTemplateTabCloseIds(action, referenceTabId).length === 0;
+    button.disabled = action === "rename"
+      ? !tabsState.tabs.some((tab) => tab.id === referenceTabId)
+      : getTemplateTabCloseIds(action, referenceTabId).length === 0;
   });
 }
 
 function closeTemplateTabMenu({ restoreFocus = false } = {}) {
   if (!elTemplateTabMenu || elTemplateTabMenu.classList.contains("hidden")) return;
-  const source = templateTabMenuState?.source;
+  const menu = templateTabMenuState;
   templateTabMenuState = null;
   elTemplateTabMenu.classList.add("hidden");
   elTemplateTabMenu.setAttribute("aria-hidden", "true");
   elBtnTemplateTabsMenu?.setAttribute("aria-expanded", "false");
-  if (restoreFocus && source === "toolbar") elBtnTemplateTabsMenu?.focus();
+  if (restoreFocus) {
+    const target = menu?.source === "toolbar" ? elBtnTemplateTabsMenu
+      : getTemplateTabElement(menu?.referenceTabId)?.querySelector(".templateTab__activate");
+    target?.focus({ preventScroll: true });
+  }
 }
 
 function positionTemplateTabMenu(anchor) {
@@ -815,6 +1120,8 @@ function positionTemplateTabMenu(anchor) {
 
 function openTemplateTabMenu(referenceTabId, anchor, source = "toolbar") {
   if (!elTemplateTabMenu || !tabsState.tabs.some((tab) => tab.id === referenceTabId)) return false;
+  hideTemplateTabTooltip();
+  finishTemplateTabRename();
   templateTabMenuState = { referenceTabId, source };
   updateTemplateTabMenuContent();
   elTemplateTabMenu.style.visibility = "hidden";
@@ -824,6 +1131,7 @@ function openTemplateTabMenu(referenceTabId, anchor, source = "toolbar") {
   elTemplateTabMenu.style.visibility = "";
   elBtnTemplateTabsMenu?.setAttribute("aria-expanded", String(source === "toolbar"));
   window.setTimeout(() => {
+    if (templateTabMenuState?.referenceTabId !== referenceTabId) return;
     elTemplateTabMenu.querySelector("[data-template-tab-action]:not(:disabled)")?.focus();
   }, 0);
   return true;
@@ -848,7 +1156,7 @@ function updateCloseTemplateTabModalContent() {
       const messageKey = useSingular ? "dialog.closeTabs.messageOne" : "dialog.closeTabs.message";
       elCloseTabModalMessage.textContent = t(messageKey, { count: dirtyTabs.length });
     }
-    if (elBtnSaveAndCloseTab) elBtnSaveAndCloseTab.textContent = t("dialog.closeTabs.saveAllAndClose");
+    if (elBtnSaveAndCloseTab) elBtnSaveAndCloseTab.textContent = t("dialog.closeTabs.saveAll");
   } else {
     const tab = tabsState.tabs.find((item) => item.id === operation.tabIds[0]);
     if (elCloseTabModalTitle) {
@@ -869,6 +1177,8 @@ function closeTemplateTabWarningModal({ clearPending = true } = {}) {
 
 function openTemplateTabWarningModal(operation) {
   if (!operation?.tabIds?.length || !elCloseTabModal) return false;
+  hideTemplateTabTooltip();
+  closeTemplateTabMenu();
   pendingCloseTemplateTabsOperation = {
     ...operation,
     tabIds: operation.tabIds.slice()
@@ -954,78 +1264,136 @@ function cancelPendingTemplateTabCloseAfterSave() {
 }
 
 function renderTemplateTabs() {
+  globalThis.dispatchEvent?.(new Event("glyph:template-tabs-changed"));
   updateTopbarDocumentInfo();
   if (!elTemplateTabsList) return;
-  elTemplateTabsList.innerHTML = "";
+  // Keep keyed nodes: background persistence must not cancel a double-click,
+  // discard an inline draft, or move keyboard focus out of the strip.
+  const existing = new Map([...elTemplateTabsList.querySelectorAll(".templateTab")]
+    .map((item) => [item.dataset.templateTabId, item]));
+  const tabIds = new Set(tabsState.tabs.map((tab) => tab.id));
+  for (const [id, item] of existing) {
+    if (!tabIds.has(id)) {
+      if (templateTabRenameState?.tabId === id) {
+        const rename = templateTabRenameState;
+        templateTabRenameState = null;
+        rename.input.remove();
+      }
+      item.remove();
+    }
+  }
 
-  tabsState.tabs.forEach((tab) => {
-    const item = document.createElement("div");
+  tabsState.tabs.forEach((tab, index) => {
+    let item = existing.get(tab.id);
+    if (!item) item = createTemplateTabElement(tab);
     item.className = `templateTab${tab.id === tabsState.activeTabId ? " is-active" : ""}`;
-    item.dataset.templateTabId = tab.id;
-
-    const activate = document.createElement("button");
-    activate.type = "button";
-    activate.className = "templateTab__activate";
-    activate.setAttribute("role", "tab");
+    item.classList.toggle("is-renaming", templateTabRenameState?.tabId === tab.id);
+    const activate = item.querySelector(".templateTab__activate");
     activate.setAttribute("aria-selected", String(tab.id === tabsState.activeTabId));
-
-    const title = document.createElement("span");
-    title.className = "templateTab__title";
-    title.textContent = tab.title;
-    activate.appendChild(title);
-
-    if (tab.isDirty) {
-      const dirty = document.createElement("span");
+    activate.setAttribute("aria-label", tab.isDirty ? `${tab.title}, ${t("tabs.unsaved")}` : tab.title);
+    const title = item.querySelector(".templateTab__title");
+    if (title.textContent !== tab.title) title.textContent = tab.title;
+    let dirty = item.querySelector(".templateTab__dirty");
+    if (tab.isDirty && !dirty) {
+      dirty = document.createElement("span");
       dirty.className = "templateTab__dirty";
-      dirty.setAttribute("aria-label", t("tabs.unsaved"));
       activate.appendChild(dirty);
     }
-
-    activate.addEventListener("click", () => switchTemplateTab(tab.id));
-
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "templateTab__close";
-    close.setAttribute("aria-label", t("tabs.close", { title: tab.title }));
-    close.innerHTML = `
-      <svg class="templateTab__closeIcon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false">
-        <path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"></path>
-      </svg>
-    `;
-    close.addEventListener("click", (event) => {
-      event.stopPropagation();
-      requestCloseTemplateTab(tab.id);
-    });
-
-    item.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      finishTemplateTabsDrag({ snap: false });
-      openTemplateTabMenu(tab.id, {
-        type: "point",
-        x: event.clientX,
-        y: event.clientY
-      }, "context");
-    });
-
-    item.appendChild(activate);
-    item.appendChild(close);
-    elTemplateTabsList.appendChild(item);
+    if (dirty) {
+      dirty.setAttribute("aria-label", t("tabs.unsaved"));
+      if (!tab.isDirty) dirty.remove();
+    }
+    item.querySelector(".templateTab__close").setAttribute("aria-label", t("tabs.close", { title: tab.title }));
+    const current = elTemplateTabsList.children[index];
+    if (current !== item) elTemplateTabsList.insertBefore(item, current ?? null);
   });
 
-  const scrollTail = document.createElement("span");
-  scrollTail.className = "templateTabs__scrollTail";
-  scrollTail.setAttribute("aria-hidden", "true");
-  elTemplateTabsList.appendChild(scrollTail);
+  if (!elTemplateTabsList.querySelector(".templateTabs__scrollTail")) {
+    const scrollTail = document.createElement("span");
+    scrollTail.className = "templateTabs__scrollTail";
+    scrollTail.setAttribute("aria-hidden", "true");
+    elTemplateTabsList.appendChild(scrollTail);
+  }
 
   updateTemplateTabsScrollTail();
-  ensureActiveTemplateTabVisible();
+  if (!templateTabRenameState && !templateTabMenuState && !templateTabsDragState) ensureActiveTemplateTabVisible();
+  if (!templateTabTooltipTimer) updateTemplateTabTooltip();
   if (elBtnTemplateTabsMenu) elBtnTemplateTabsMenu.disabled = tabsState.tabs.length === 0;
   if (templateTabMenuState && !tabsState.tabs.some((tab) => tab.id === templateTabMenuState.referenceTabId)) {
     closeTemplateTabMenu();
   } else if (templateTabMenuState) {
     updateTemplateTabMenuContent();
   }
+}
+
+function createTemplateTabElement(tab) {
+  const item = document.createElement("div");
+  item.dataset.templateTabId = tab.id;
+  const activate = document.createElement("button");
+  activate.type = "button";
+  activate.className = "templateTab__activate";
+  activate.setAttribute("role", "tab");
+  activate.setAttribute("aria-selected", String(tab.id === tabsState.activeTabId));
+
+  const title = document.createElement("span");
+  title.className = "templateTab__title";
+  title.textContent = tab.title;
+  activate.appendChild(title);
+
+  activate.addEventListener("click", () => switchTemplateTab(tab.id));
+  title.addEventListener("dblclick", (event) => {
+    if (event.button !== 0 || templateTabsSuppressClick) return;
+    event.preventDefault();
+    event.stopPropagation();
+    startTemplateTabRename(tab.id);
+  });
+  title.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "mouse" && event.buttons === 0) scheduleTemplateTabTooltip(tab.id, activate);
+  });
+  title.addEventListener("pointerleave", hideTemplateTabTooltip);
+  activate.addEventListener("focus", () => {
+    if (activate.matches(":focus-visible:not([data-pointer-focus])")) scheduleTemplateTabTooltip(tab.id, activate);
+  });
+  activate.addEventListener("blur", hideTemplateTabTooltip);
+  activate.addEventListener("keydown", (event) => {
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      openTemplateTabMenu(tab.id, { type: "element", element: item }, "context");
+    }
+  });
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "templateTab__close";
+  close.setAttribute("aria-label", t("tabs.close", { title: tab.title }));
+  close.innerHTML = `
+    <svg class="templateTab__closeIcon" viewBox="0 -960 960 960" aria-hidden="true" focusable="false">
+      <path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z"></path>
+    </svg>
+  `;
+  close.addEventListener("click", (event) => {
+    event.stopPropagation();
+    hideTemplateTabTooltip();
+    requestCloseTemplateTab(tab.id);
+  });
+  close.addEventListener("pointerenter", hideTemplateTabTooltip);
+  close.addEventListener("focus", hideTemplateTabTooltip);
+
+  item.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    finishTemplateTabsDrag({ snap: false });
+    openTemplateTabMenu(tab.id, {
+      type: "point",
+      x: event.clientX,
+      y: event.clientY
+    }, "context");
+  });
+
+  item.appendChild(activate);
+  item.appendChild(close);
+  return item;
 }
 
 function writeTemplateTabsToStorage() {
@@ -1051,15 +1419,25 @@ function persistTemplateTabsNow(options = {}) {
     clearTimeout(templateTabPersistTimer);
     templateTabPersistTimer = null;
   }
+  templateTabPersistAfter = 0;
   if (options.capture !== false) captureActiveTemplateTab();
   renderTemplateTabs();
   writeTemplateTabsToStorage();
 }
 
-function schedulePersistActiveTemplateTab() {
+function schedulePersistActiveTemplateTab(deferForMs = 0) {
   if (templateTabRestoreInProgress || !tabsState.activeTabId) return;
   if (templateTabPersistTimer) clearTimeout(templateTabPersistTimer);
-  templateTabPersistTimer = window.setTimeout(() => persistTemplateTabsNow(), TEMPLATE_TAB_PERSIST_DELAY_MS);
+  const now = Date.now();
+  if (deferForMs > 0) templateTabPersistAfter = now + deferForMs;
+  const delay = Math.max(0, templateTabPersistAfter - now) + TEMPLATE_TAB_PERSIST_DELAY_MS;
+  templateTabPersistTimer = window.setTimeout(() => {
+    if (globalThis.Konva?.isDragging() || globalThis.Konva?.isTransforming()) {
+      schedulePersistActiveTemplateTab();
+    } else {
+      persistTemplateTabsNow();
+    }
+  }, delay);
 }
 
 function markActiveTemplateTabDirty() {
@@ -1074,6 +1452,9 @@ function markActiveTemplateTabDirty() {
 }
 
 function switchTemplateTab(tabId) {
+  hideTemplateTabTooltip();
+  closeTemplateTabMenu();
+  if (tabId !== tabsState.activeTabId) finishTemplateTabRename();
   if (!tabId || tabId === tabsState.activeTabId) return true;
   const nextTab = tabsState.tabs.find((tab) => tab.id === tabId);
   if (!nextTab) return false;
@@ -1098,11 +1479,12 @@ function switchTemplateTab(tabId) {
 
 function restoreEmptyTemplateWorkspace() {
   const restored = restoreTemplateTabState({ templateState: createEmptyTemplateTabState() });
-  if (elStatusLeft) elStatusLeft.textContent = t("status.noTemplate");
   return restored;
 }
 
 function closeTemplateTabs(tabIds, options = {}) {
+  hideTemplateTabTooltip();
+  closeTemplateTabMenu();
   captureActiveTemplateTab();
   const currentTabs = tabsState.tabs.slice();
   const existingIds = new Set(currentTabs.map((tab) => tab.id));
@@ -1151,8 +1533,8 @@ function isReusableEmptyTemplateTab(tab) {
 function createTemplateInNewTab(xmlText, title, options = {}) {
   captureActiveTemplateTab();
   const previousActiveId = tabsState.activeTabId;
-  const previousTabsLength = tabsState.tabs.length;
   let tab = getActiveTemplateTab();
+  const previousTitle = tab?.title;
   const reuseActive = options.reuseEmpty !== false && isReusableEmptyTemplateTab(tab);
 
   if (!reuseActive) {
@@ -1164,12 +1546,28 @@ function createTemplateInNewTab(xmlText, title, options = {}) {
     tab.title = normalizeTemplateTabTitle(title);
   }
 
-  const loaded = loadXml(xmlText, {
-    title: title || tab.title,
-    sourceFileName: options.sourceFileName,
-    markDirty: options.markDirty !== false,
-    source: options.source || "new-tab"
-  });
+  let loaded = false;
+  try {
+    loaded = loadXml(xmlText, {
+      title: title || tab.title,
+      sourceFileName: options.sourceFileName,
+      markDirty: options.markDirty !== false,
+      source: options.source || "new-tab",
+      notifyOnError: options.notifyOnError
+    });
+  } finally {
+    if (!loaded) {
+      if (reuseActive) {
+        tab.title = previousTitle;
+      } else {
+        tabsState.tabs = tabsState.tabs.filter((item) => item.id !== tab.id);
+        tabsState.activeTabId = previousActiveId;
+      }
+      const previousTab = getActiveTemplateTab();
+      if (previousTab) restoreTemplateTabState(previousTab);
+      renderTemplateTabs();
+    }
+  }
   if (loaded) {
     appLogger.action("TEMPLATE_TAB_CREATED", reuseActive
       ? "Пустая вкладка использована для нового шаблона."
@@ -1183,21 +1581,15 @@ function createTemplateInNewTab(xmlText, title, options = {}) {
     return tab;
   }
 
-  if (!reuseActive && tabsState.tabs.length > previousTabsLength) {
-    tabsState.tabs = tabsState.tabs.filter((item) => item.id !== tab.id);
-    tabsState.activeTabId = previousActiveId;
-    const previousTab = getActiveTemplateTab();
-    if (previousTab) restoreTemplateTabState(previousTab);
-  }
-  renderTemplateTabs();
   return null;
 }
 
-function openXmlInNewTemplateTab(xmlText, filename) {
+function openXmlInNewTemplateTab(xmlText, filename, { notifyOnError } = {}) {
   return createTemplateInNewTab(xmlText, normalizeTemplateTabTitle(filename), {
     sourceFileName: filename,
     markDirty: false,
-    source: "file"
+    source: "file",
+    notifyOnError
   });
 }
 
@@ -1312,18 +1704,43 @@ function initTemplateTabs() {
     if (!item || item.disabled || !templateTabMenuState) return;
     const { referenceTabId } = templateTabMenuState;
     const action = item.dataset.templateTabAction;
-    const tabIds = getTemplateTabCloseIds(action, referenceTabId);
-    closeTemplateTabMenu();
-    requestCloseTemplateTabs(tabIds, { action, referenceTabId });
+    closeTemplateTabMenu({ restoreFocus: true });
+    if (action === "rename") startTemplateTabRename(referenceTabId);
+    else requestCloseTemplateTabs(getTemplateTabCloseIds(action, referenceTabId), { action, referenceTabId });
+  });
+  elTemplateTabMenu?.addEventListener("keydown", (event) => {
+    const items = [...elTemplateTabMenu.querySelectorAll("[data-template-tab-action]:not(:disabled)")];
+    const index = items.indexOf(document.activeElement);
+    let next;
+    if (event.key === "ArrowDown") next = (index + 1) % items.length;
+    if (event.key === "ArrowUp") next = (index - 1 + items.length) % items.length;
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = items.length - 1;
+    if (next != null && items.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      items[next].focus();
+    }
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.stopPropagation();
+      if (event.key === "Escape") event.preventDefault();
+      closeTemplateTabMenu({ restoreFocus: true });
+    }
   });
   document.addEventListener("pointerdown", (event) => {
+    hideTemplateTabTooltip();
     if (!templateTabMenuState) return;
     if (elTemplateTabMenu?.contains(event.target) || elBtnTemplateTabsMenu?.contains(event.target)) return;
     closeTemplateTabMenu();
   });
-  window.addEventListener("resize", () => closeTemplateTabMenu());
-  window.addEventListener("scroll", () => closeTemplateTabMenu(), true);
-  window.addEventListener("blur", () => closeTemplateTabMenu());
+  const dismissOverlays = () => {
+    hideTemplateTabTooltip();
+    closeTemplateTabMenu();
+  };
+  window.addEventListener("resize", dismissOverlays);
+  window.addEventListener("scroll", dismissOverlays, true);
+  window.addEventListener("blur", dismissOverlays);
+  window.addEventListener("keydown", hideTemplateTabTooltip, true);
   initTemplateTabsMouseDrag();
   elBtnCancelCloseTab?.addEventListener("click", () => closeTemplateTabWarningModal());
   elBtnCloseTabWithoutSaving?.addEventListener("click", () => closePendingTemplateTabsWithoutSaving());
@@ -1369,7 +1786,11 @@ function initTemplateTabs() {
     templateTabsResizeObserver.observe(elTemplateTabsList);
   }
   writeTemplateTabsToStorage();
-  window.addEventListener("beforeunload", () => persistTemplateTabsNow());
+  window.addEventListener("beforeunload", () => {
+    hideTemplateTabTooltip();
+    finishTemplateTabRename();
+    persistTemplateTabsNow();
+  });
 }
 
 function getTemplateTabsState() {
@@ -1379,6 +1800,8 @@ function getTemplateTabsState() {
 
 globalThis.initTemplateTabs = initTemplateTabs;
 globalThis.getTemplateTabsState = getTemplateTabsState;
+globalThis.getPrinterTemplateTabs = getPrinterTemplateTabs;
+globalThis.prepareTemplateTabForPrinter = prepareTemplateTabForPrinter;
 globalThis.switchTemplateTab = switchTemplateTab;
 globalThis.closeTemplateTab = closeTemplateTab;
 globalThis.closeTemplateTabs = closeTemplateTabs;

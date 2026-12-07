@@ -119,30 +119,35 @@ const PARTY_CODE_HELPER_SPECS = Object.freeze({
   C1: Object.freeze({ mode: "fixed", defaultValue: "~101", maxChars: 4, pitch: 10 }),
   GTIN: Object.freeze({ mode: "user", defaultValue: "0".repeat(14), maxChars: 14, pitch: 10 }),
   GTIN2: Object.freeze({ mode: "user", defaultValue: "0".repeat(14), maxChars: 14, pitch: 10 }),
-  C3: Object.freeze({ mode: "fixed", defaultValue: "11", maxChars: 7, pitch: 10 }),
+  C2: Object.freeze({ mode: "fixed", defaultValue: "11", maxChars: 2, pitch: 10 }),
   PRODUCT_DATE: Object.freeze({ mode: "user", defaultValue: "000000", maxChars: 6, pitch: 10 }),
-  C2: Object.freeze({ mode: "fixed", defaultValue: "10", maxChars: 2, pitch: 10 }),
-  SN: Object.freeze({ mode: "user", defaultValue: "0".repeat(10), maxChars: 12, pitch: 10 }),
+  C3: Object.freeze({ mode: "fixed", defaultValue: "10", maxChars: 2, pitch: 10 }),
+  SN: Object.freeze({ mode: "user", defaultValue: "000000", maxChars: null, pitch: 10 }),
   C4: Object.freeze({ mode: "fixed", defaultValue: "21", maxChars: 2, pitch: 10 }),
-  BOX_COUNTER: Object.freeze({ mode: "user", defaultValue: "00000", maxChars: 5, pitch: 10 })
+  BOX_COUNTER: Object.freeze({ mode: "user", defaultValue: "00000", maxChars: 5, pitch: 10 }),
+  C5: Object.freeze({ mode: "fixed", defaultValue: "3101", maxChars: 4, pitch: 10 }),
+  WEIGHT: Object.freeze({ mode: "user", defaultValue: "000000", maxChars: 6, pitch: 10 })
 });
 const PARTY_CODE_COMPOSITIONS = Object.freeze({
   normal: Object.freeze({
-    requiredSegments: Object.freeze(["C1", "GTIN2", "C3", "PRODUCT_DATE", "C2", "SN"]),
-    fixedFields: Object.freeze({ C1: "~101", C3: "11", C2: "10" }),
+    requiredSegments: Object.freeze(["C1", "GTIN2", "C2", "PRODUCT_DATE", "C3", "SN"]),
+    fixedFields: Object.freeze({ C1: "~101", C2: "11", C3: "10" }),
     helperSpecs: PARTY_CODE_HELPER_SPECS
   }),
   "box-counter": Object.freeze({
-    requiredSegments: Object.freeze(["C1", "GTIN2", "C3", "PRODUCT_DATE", "C2", "SN", "C4", "BOX_COUNTER"]),
-    fixedFields: Object.freeze({ C1: "~101", C3: "11", C2: "10", C4: "21" }),
+    requiredSegments: Object.freeze(["C1", "GTIN2", "C2", "PRODUCT_DATE", "C3", "SN", "C4", "BOX_COUNTER"]),
+    fixedFields: Object.freeze({ C1: "~101", C2: "11", C3: "10", C4: "21" }),
     helperSpecs: PARTY_CODE_HELPER_SPECS
   })
 });
 
-function getPartyCodeComposition(withBoxCounter = false, gtinFieldName = "GTIN2") {
+function getPartyCodeComposition(withBoxCounter = false, gtinFieldName = "GTIN2", withWeight = false) {
   const composition = PARTY_CODE_COMPOSITIONS[withBoxCounter ? "box-counter" : "normal"];
-  if (gtinFieldName !== "GTIN") return composition;
-  return { ...composition, requiredSegments: composition.requiredSegments.map((name) => name === "GTIN2" ? "GTIN" : name) };
+  if (gtinFieldName !== "GTIN" && !withWeight) return composition;
+  const requiredSegments = composition.requiredSegments.flatMap((name) => withWeight && name === "C3" ? ["C5", "WEIGHT", name] : [name])
+    .map((name) => name === "GTIN2" && gtinFieldName === "GTIN" ? "GTIN" : name);
+  return { ...composition, requiredSegments,
+    fixedFields: withWeight ? { ...composition.fixedFields, C5: "3101" } : composition.fixedFields };
 }
 
 const DM_COMPOSITIONS = {
@@ -158,11 +163,23 @@ const DM_COMPOSITIONS = {
   party: getPartyCodeComposition(false),
   "party-box": getPartyCodeComposition(true)
 };
-// Compatibility aliases for the existing profile selector. Composition is
-// determined by dimensions; the actual SymbolSize is never overwritten.
+// Dimension profiles preserve an existing party recipe. Explicit party
+// profiles choose its sources independently of the previous composition.
 const DM_PROFILES = {
+  "20X20": { ...DM_COMPOSITIONS.short, symbolSize: "20X20" },
   "22X22": { ...DM_COMPOSITIONS.short, symbolSize: "22X22" },
-  "36X36": { ...DM_COMPOSITIONS.long, symbolSize: "36X36" }
+  "24X24": { ...DM_COMPOSITIONS.short, symbolSize: "24X24" },
+  "36X36": { ...DM_COMPOSITIONS.long, symbolSize: "36X36" },
+  ...Object.fromEntries(["GTIN2", "GTIN"].flatMap((gtinFieldName) => (
+    [false, true].flatMap((withWeight) => [false, true].map((withBoxCounter) => [
+      `party${withWeight ? "-weight" : ""}${withBoxCounter ? "-box" : ""}-${gtinFieldName.toLowerCase()}`,
+      {
+        symbolSize: withWeight ? "24X24" : "22X22",
+        partyCode: { gtinFieldName, withWeight, withBoxCounter },
+        labelKey: `datamatrix.profileParty${withWeight ? "Weight" : ""}${withBoxCounter ? "Box" : ""}`
+      }
+    ]))
+  )))
 };
 const DM_HELPER_FIELD_NAMES = [...new Set(Object.values(DM_COMPOSITIONS).flatMap((profile) => [
   ...(profile.requiredSegments || []),
@@ -440,6 +457,29 @@ function getStoredTextFieldValue(field) {
   return field.calcData || field.data?.defaultValue || field.data?.userEnterData || "";
 }
 
+function canEditCode128Data(field) {
+  const code = field.barcode?.code128;
+  const data = field.data;
+  return !!code && !Number(code.manualEncoding) && (!data.hasMultipleDataObjects || Array.isArray(data.code128Segments)) &&
+    !data.srcData && !data.encryption &&
+    !data.hasVarText && !data.fixedLen && !data.mask && !data.referenceAttr && !Number(data.parseAttr) &&
+    [0, 5].includes(Number(data.dataType));
+}
+
+function getCode128SourceSegments(field) {
+  const data = field.data;
+  if (Array.isArray(data.code128Segments)) return data.code128Segments.filter(segment => segment.srcField);
+  if (!data.srcField || data.hasMultipleDataObjects) return [];
+  return [{ index: 0, sourceObjectIndex: field.sourceName == null ? null : 0, dataType: 5,
+    srcField: data.srcField, defaultValue: data.defaultValue, startChar: data.startChar,
+    noOfChars: data.noOfChars, selectMode: data.selectMode }];
+}
+
+function linkedBarcodeUsesSource(field, name) {
+  if (field.barcode?.code128) return getCode128SourceSegments(field).some(segment => segment.srcField === name);
+  return !!field.barcode?.qr && field.data?.srcField === name;
+}
+
 function getFieldFromLookup(fieldByName, name) {
   if (!fieldByName || !name) return null;
   if (typeof fieldByName.get === "function") return fieldByName.get(name) ?? null;
@@ -581,7 +621,6 @@ const elInspectorPanel = $("inspectorPanel");
 const elInspectorExpanded = $("inspectorExpanded");
 const elInspectorTitle = $("inspectorTitle");
 const elInspectorSubtitle = $("inspectorSubtitle");
-const elInspectorCollapsedLabel = $("inspectorCollapsedLabel");
 const elInspectorNoTemplate = $("inspectorNoTemplate");
 const elInspectorObjectContext = $("inspectorObjectContext");
 const elInspectorTemplateContext = $("inspectorTemplateContext");
@@ -604,8 +643,6 @@ const elDmPanel = $("dmPanel");
 const elHiddenEditor = $("hiddenEditor");
 const elOffsetsEditor = $("offsetsEditor");
 
-const elStatusLeft = $("statusLeft");
-const elStatusRight = $("statusRight");
 const elCanvasHost = $("canvasHost");
 const elTemplateTabs = $("templateTabs");
 const elTemplateTabsList = $("templateTabsList");
@@ -629,6 +666,7 @@ const elNewTemplateWidth = $("newTemplateWidth");
 const elNewTemplateHeight = $("newTemplateHeight");
 const elDataMatrixModal = $("dataMatrixModal");
 const elNewDataMatrixSymbolSize = $("newDataMatrixSymbolSize");
+const elNewDataMatrixModuleSize = $("newDataMatrixModuleSize");
 const elNewDataMatrixSnValue = $("newDataMatrixSnValue");
 const elDataMatrixModalError = $("dataMatrixModalError");
 const elBtnConfirmDataMatrix = $("btnConfirmDataMatrix");

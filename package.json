@@ -1,21 +1,38 @@
 {
   "name": "project-glyph",
   "private": true,
-  "version": "2.3.1",
+  "version": "2.5.6",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite",
-    "desktop:dev": "concurrently -k -n VITE,ELECTRON -c blue,green \"npm:dev\" \"wait-on http://127.0.0.1:5173 && electron . --dev-url=http://127.0.0.1:5173\"",
-    "build": "tsc -b && vite build",
-    "test": "node --test tests/*.test.cjs",
+    "dev": "npm run rust:build && node scripts/rust-mode.cjs dev:renderer",
+    "desktop:dev": "npm run desktop:rust:dev",
+    "build": "npm run build:rust",
+    "test": "npm run test:rust",
+    "rust:build": "node scripts/build-rust.cjs",
+    "rust:test": "node scripts/rust-toolchain.cjs test --workspace --locked",
+    "test:rust": "npm run rust:build && node scripts/test-rust.cjs",
+    "test:rust:ui": "node scripts/test-rust-ui.cjs",
+    "build:rust": "npm run rust:build && node scripts/rust-mode.cjs build:renderer",
+    "desktop:rust:dev": "npm run rust:build && node scripts/rust-mode.cjs desktop:host",
+    "desktop:rust:build": "npm run build:rust && node scripts/desktop-rust-build.cjs",
     "ciff:compare": "node scripts/compare-ciff-structure.cjs",
     "ciff:reference": "node scripts/generate-glyph-reference-case.cjs",
-    "desktop:build": "npm run build && node scripts/desktop-build.cjs",
+    "desktop:build": "npm run desktop:rust:build",
+    "protection:verify": "node -e \"require('./scripts/source-protection.cjs').verifyRenderer()\"",
     "preview": "vite preview",
-    "typecheck": "tsc -b --pretty"
+    "typecheck": "tsc -b --pretty",
+    "dev:legacy": "vite",
+    "desktop:legacy:dev": "concurrently -k -n VITE,ELECTRON -c blue,green \"npm:dev:legacy\" \"wait-on http://127.0.0.1:5173 && electron . --dev-url=http://127.0.0.1:5173\"",
+    "build:legacy": "tsc -b && vite build",
+    "test:legacy": "node --test tests/*.test.cjs",
+    "desktop:legacy:build": "npm run build:legacy && node scripts/desktop-build.cjs",
+    "dev:renderer": "vite",
+    "desktop:host": "concurrently -k -n VITE,ELECTRON -c blue,green \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && electron . --dev-url=http://127.0.0.1:5173\"",
+    "build:renderer": "tsc -b && vite build"
   },
   "dependencies": {
+    "nayuki-qr-code-generator": "1.8.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -26,6 +43,7 @@
     "concurrently": "^10.0.3",
     "electron": "^43.0.0",
     "electron-builder": "^26.15.3",
+    "javascript-obfuscator": "4.1.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
     "wait-on": "^9.0.10"
@@ -37,10 +55,31 @@
       "output": "desktop-release-local"
     },
     "electronDist": "node_modules/electron/dist",
+    "asar": true,
+    "beforePack": "scripts/protection-before-pack.cjs",
+    "afterPack": "scripts/protection-after-pack.cjs",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
     "files": [
       "dist/**/*",
-      "electron/**/*",
-      "package.json"
+      {
+        "from": ".release-protected/electron",
+        "to": "electron",
+        "filter": [
+          "*.cjs",
+          "font-renderer.ps1"
+        ]
+      },
+      "package.json",
+      "!node_modules{,/**/*}",
+      "!**/*.map",
+      "!**/*.{ts,tsx}"
     ],
     "win": {
       "icon": "public/resourses/Icons/icon.ico",

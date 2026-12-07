@@ -1,3 +1,5 @@
+import { ModalCloseButton } from './ModalCloseButton';
+
 export function CloseTabModal() {
   return (
     <div id="closeTabModal" className="modal hidden" aria-hidden="true">
@@ -10,11 +12,12 @@ export function CloseTabModal() {
         aria-describedby="closeTabModalMessage"
       >
         <div className="modal__header">
-          <div>
+          <div className="modal__topline">
             <div className="modal__title" id="closeTabModalTitle">Close template?</div>
-            <div className="modal__subtitle" id="closeTabModalMessage">
-              This template has unsaved changes. If you close it without saving, the information will be lost.
-            </div>
+            <ModalCloseButton dismissAction="btnCancelCloseTab" />
+          </div>
+          <div className="modal__subtitle" id="closeTabModalMessage">
+            This template has unsaved changes. If you close it without saving, the information will be lost.
           </div>
         </div>
 

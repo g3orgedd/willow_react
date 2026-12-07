@@ -93,7 +93,7 @@ test('tabs use a flat bar with transparent inactive tabs and a tonal active tab'
   assert.match(tab, /border:\s*0/);
   assert.match(tab, /border-radius:\s*12px/);
   assert.match(tab, /background:\s*transparent/);
-  assert.match(activeTab, /background:\s*var\(--app-state-selected\)/);
+  assert.match(activeTab, /background:\s*var\(--md-sys-color-primary-container\)/);
 
   assert.match(tabList, /overflow-x:\s*auto/);
   assert.match(tabList, /scroll-snap-type:\s*inline mandatory/);

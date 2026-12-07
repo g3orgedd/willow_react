@@ -7,6 +7,12 @@ export function TemplateTabMenu() {
       aria-label="Tab actions"
       aria-hidden="true"
     >
+      <button className="templateTabMenu__item" type="button" role="menuitem" data-template-tab-action="rename">
+        <svg viewBox="0 -960 960 960" aria-hidden="true" focusable="false">
+          <path d="M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l584-584q24-24 57-24t57 24l56 56q24 24 24 57t-24 57L290-120H120Z" />
+        </svg>
+        <span data-template-tab-menu-label="rename">Rename</span>
+      </button>
       <button className="templateTabMenu__item" type="button" role="menuitem" data-template-tab-action="close">
         <svg viewBox="0 -960 960 960" aria-hidden="true" focusable="false">
           <path d="m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z" />

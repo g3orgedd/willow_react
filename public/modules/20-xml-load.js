@@ -162,20 +162,28 @@ function populateNewTemplateOptions() {
   syncNewTemplatePrinterWidthLimit();
 }
 
+let newTemplateReturnFocus = null;
+
 function openNewTemplateModal() {
   if (!elNewTemplateModal) return;
+  if (elNewTemplateModal.classList.contains("hidden")) newTemplateReturnFocus = document.activeElement;
   if (typeof resetTemplateBuilder === "function") resetTemplateBuilder();
   else populateNewTemplateOptions();
   elNewTemplateModal.classList.remove("hidden");
   elNewTemplateModal.setAttribute("aria-hidden", "false");
   document.body.classList.add("modal-open");
+  elNewTemplateModal.querySelector(".templateWizard")?.focus({ preventScroll: true });
 }
 
 function closeNewTemplateModal() {
   if (!elNewTemplateModal) return;
+  if (typeof cancelTemplateBuilderResize === "function") cancelTemplateBuilderResize();
+  if (typeof activeCustomSelect !== "undefined" && activeCustomSelect?.selectEl?.closest("#newTemplateModal")) closeCustomSelect();
   elNewTemplateModal.classList.add("hidden");
   elNewTemplateModal.setAttribute("aria-hidden", "true");
-  document.body.classList.remove("modal-open");
+  document.body.classList.toggle("modal-open", Boolean(document.querySelector(".modal:not(.hidden)")));
+  if (newTemplateReturnFocus?.isConnected) newTemplateReturnFocus.focus({ preventScroll: true });
+  newTemplateReturnFocus = null;
 }
 
 function createNewTemplateFromDialog() {
@@ -335,7 +343,7 @@ function validateCiffGeometryForLoad(doc, options = {}) {
   appLogger.file("TEMPLATE_UNSUPPORTED_GEOMETRY", "Шаблон содержит неподдерживаемые единицы или некорректные обязательные размеры.", {
     source: options.source || "unknown", units: error.units, invalidDimensions: error.invalidDimensions
   }, "ERROR");
-  openNotificationModal(t(error.key), t("dialog.fileOpenError.title"));
+  if (options.notifyOnError !== false) openNotificationModal(t(error.key), t("dialog.fileOpenError.title"));
   return false;
 }
 
@@ -357,10 +365,7 @@ function loadXml(xmlText, options = {}) {
       characterCount: String(xmlText || "").length,
       parserMessage: parseError.textContent?.slice(0, 1000) || null
     }, "ERROR");
-    openNotificationModal(
-      t("dialog.fileOpenError.message"),
-      t("dialog.fileOpenError.title")
-    );
+    if (options.notifyOnError !== false) openNotificationModal(t("dialog.fileOpenError.message"), t("dialog.fileOpenError.title"));
     return false;
   }
 
@@ -394,13 +399,8 @@ function loadXml(xmlText, options = {}) {
   stage.position({ x: 20, y: 20 });
   setZoom(100);
 
+  if (typeof updateStatusCursor === "function") updateStatusCursor(null);
   renderAll();
-
-  elStatusLeft.textContent =
-    `Loaded: ${state.docMeta.designedFor} 
-    | Overall size: ${internalToMm(getCanvasInternalWidth()).toFixed(2)} x ${internalToMm(getCanvasInternalHeight()).toFixed(2)} mm 
-    | Used area: ${internalToMm(getUsedImageInternalWidth()).toFixed(2)} x ${internalToMm(getUsedImageInternalHeight()).toFixed(2)} mm` +
-    ` | InputEOL=${hasCRLF ? 'CRLF' : 'LF'}`;
 
   if (typeof onTemplateLoadedIntoActiveTab === "function") {
     onTemplateLoadedIntoActiveTab(options);
@@ -658,6 +658,65 @@ function parseFieldNode(node) {
     _konva: null
   };
 
+  if (nativeBarcodeType === 18) {
+    const barcode = node.querySelector(':scope > Barcode');
+    field.barcode.qr = parseQrSettings(barcode.querySelector(':scope > QR'));
+    field.barcode.bcH = toInt(barcode.querySelector(':scope > BcH')?.textContent, null);
+    field.barcode.quietMargin = toInt(barcode.querySelector(':scope > QuietMargin')?.textContent, null);
+    field.barcode.dataMatrix = null;
+    field.text = null;
+  }
+  if (nativeBarcodeType === 1) {
+    const barcode = node.querySelector(':scope > Barcode');
+    const subtype = barcode.querySelector(':scope > Code128');
+    const hr = barcode.querySelector(':scope > HR');
+    const font = hr?.querySelector(':scope > HRFont');
+    const integer = (parent, tag) => toInt(parent?.querySelector(`:scope > ${tag}`)?.textContent, null);
+    field.barcode.code128 = {
+      mag: integer(barcode, 'Mag'), checkDigit: integer(barcode, 'CheckDigit'),
+      manualEncoding: integer(subtype, 'ManualCode128Encoding'),
+      bearerBars: integer(subtype, 'BearerBars'),
+      bearerBox: integer(subtype, 'BearerBox'),
+      hGauge: integer(subtype, 'HGauge'),
+      bearerSize: integer(subtype, 'BearerSize'),
+      qmSize: integer(subtype, 'QMSize'),
+      hr: hr ? {
+        displayed: integer(hr, 'HRDisplayed'), position: hr.querySelector(':scope > HRPos')?.textContent ?? null,
+        printCheckDigit: integer(hr, 'HRPrintCheckDigit'),
+        face: font?.querySelector(':scope > Face')?.textContent ?? null,
+        family: font?.querySelector(':scope > Family')?.textContent ?? null, pitch: integer(font, 'Pitch'),
+      } : null,
+    };
+    const segments = parseCode128SourceSegments(node);
+    if (segments) {
+      field.data.code128Segments = segments;
+      field.data.srcField = segments[0].srcField;
+    }
+    field.text = null;
+  }
+  const blockNode = node.querySelector(':scope > Text > Block');
+  if (blockNode) {
+    field.block = {
+      clsid,
+      width: toInt(getDirectChildText(blockNode, 'BlkW'), null),
+      height: toInt(getDirectChildText(blockNode, 'BlkH'), null),
+      minFontSize: toInt(getDirectChildText(blockNode, 'MinFontSize'), null),
+      justification: blockNode.querySelector(':scope > BlkJustify')?.textContent ?? null,
+      hyphenation: toInt(getDirectChildText(blockNode, 'Hyphenation'), null),
+      compatibility: toInt(blockNode.getAttribute('Compatibility'), null),
+    };
+  }
+  const graphicNode = node.querySelector(':scope > Graphic');
+  if (graphicNode) {
+    const mode = ['StaticGfx', 'VariableGfx', 'EmbeddedGfx'].map(tag => graphicNode.querySelector(`:scope > ${tag}`)).find(Boolean);
+    field.graphic = {
+      clsid, width: toInt(getDirectChildText(graphicNode, 'GfxW'), null), height: toInt(getDirectChildText(graphicNode, 'GfxH'), null),
+      static: !!graphicNode.querySelector(':scope > StaticGfx'), embedded: !!graphicNode.querySelector(':scope > EmbeddedGfx'),
+      aspectRatio: toInt(getDirectChildText(mode, 'AspectRatio'), 1), resizeFrame: toInt(getDirectChildText(mode, 'ResizeFrame'), 0),
+      logoReferencePrinter: toInt(getDirectChildText(mode, 'LogoReferencePrinter'), 0),
+    };
+    field.text = null;
+  }
   if (field.barcode?.dataMatrix && field.barcode.dataMatrix.moduleSize == null) {
     field.barcode.dataMatrix.moduleSize = inferDataMatrixModuleSizeFromGeom(field);
   }
@@ -665,16 +724,36 @@ function parseFieldNode(node) {
   return field;
 }
 
+function parseQrSettings(qr) {
+  const text = tag => qr.querySelector(`:scope > ${tag}`)?.textContent;
+  const level = ['L', 'M', 'Q', 'H'].indexOf((text('QRErrorLevel') ?? 'M').trim().toUpperCase());
+  return {
+    moduleSize: toInt(text('ModuleSize'), 100), version: toInt(text('QRVersion'), 0),
+    errorLevel: level < 0 ? null : level, mirror: toInt(text('QRMirror'), 0),
+  };
+}
+
 function getNativeBarcodeTypeFromNode(node) {
   if (!node?.querySelector) return null;
   const types = [
-    ["RSS14", 10], ["RSS14Truncated", 11], ["RSS14Stacked", 12],
-    ["RSS14StackedOmni", 13], ["RSSLimited", 14], ["DataMatrix", 15]
+    ["Code128", 1], ["RSS14", 10], ["RSS14Truncated", 11], ["RSS14Stacked", 12],
+    ["RSS14StackedOmni", 13], ["RSSLimited", 14], ["DataMatrix", 15], ["QR", 18]
   ];
   for (const [tag, type] of types) {
     if (node.querySelector(`:scope > Barcode > ${tag}`)) return type;
   }
   return null;
+}
+
+function parseCode128SourceSegments(fieldNode) {
+  const objects = Array.from(fieldNode.querySelectorAll(":scope > Data > Object"));
+  if (objects.length < 2 || !objects.every(object =>
+    Number(getDirectChildText(object, "DataType")) === 5 &&
+    object.querySelector(":scope > SrcField")?.getAttribute("SrcFieldName") &&
+    !object.querySelector(":scope > SrcData, :scope > Encryption, :scope > FixedLen, :scope > VarText") &&
+    !Number(object.getAttribute("Parse")) && !object.getAttribute("Reference"))) return null;
+  const segments = parseDataMatrixSegments(fieldNode);
+  return segments.length === objects.length ? segments : null;
 }
 
 function parseDataMatrixSegments(fieldNode) {

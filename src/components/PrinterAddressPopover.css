@@ -1,0 +1,15 @@
+.printerAddressPopover.inspectorPopover {
+  inset: auto; margin: 0; padding: 16px; border: 0;
+  color: var(--md-sys-color-on-surface);
+}
+.printerAddressPopover:not(:popover-open) { display: none; }
+.printerAddressPopover[aria-hidden="true"] { pointer-events: none; }
+.printerAddressPopover .inspectorPopover__title { margin: 0; padding: 0 0 16px; font-size: 1rem; }
+.printerAddressPopover__fields { display: grid; grid-template-columns: minmax(0, 1fr) 96px; align-items: start; gap: 12px; }
+.printerAddressPopover__fields > label { display: grid; min-width: 0; gap: 6px; }
+.printerAddressPopover .input { width: 100%; }
+.printerAddressPopover .input[aria-invalid="true"] { border-color: var(--md-sys-color-error); }
+.printerAddressPopover .modal__actions { justify-content: flex-end; gap: 8px; margin: 16px 0 0; }
+@media (max-width: 380px) {
+  .printerAddressPopover__fields { grid-template-columns: minmax(0, 1fr); }
+}

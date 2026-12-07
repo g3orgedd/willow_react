@@ -164,8 +164,21 @@ test('the permanent Add section and collapsed proxy popover remain separate surf
   assert.ok(addSectionIndex > listIndex && addSectionIndex < asideEndIndex, 'The Add section must be docked after the list and inside the panel');
   assert.ok(popoverIndex > asideEndIndex, 'The collapsed Add popover must remain outside the panel shell');
 
-  const addSectionSource = component.slice(addSectionIndex, asideEndIndex);
+  const addSectionSource = component.slice(addSectionIndex, component.indexOf('</section>', addSectionIndex));
   const popoverSource = component.slice(popoverIndex);
+  const disclosure = /<details\b([^>]*)>([\s\S]*?)<\/details>/.exec(addSectionSource);
+  assert.ok(disclosure, 'Additional tools must use a native disclosure');
+  const [, disclosureAttributes, additionalTools] = disclosure;
+  assertSourceLacks(disclosureAttributes, /\sopen\b/, 'The disclosure must start closed');
+  assertSourceMatch(additionalTools, /<summary\b[^>]*id="leftPanelAddMoreLabel"/, 'Additional tools must have a native summary');
+  const toolIds = source => Array.from(source.matchAll(/<button\b[^>]*\bid="([^"]+)"/g), match => match[1]);
+  assert.deepEqual(toolIds(addSectionSource.slice(0, disclosure.index)), [
+    'addDataMatrix', 'addCode128', 'addFixedText', 'addTextBlock', 'addDateText', 'addTimeText',
+  ]);
+  assert.deepEqual(toolIds(additionalTools), [
+    'addQr', 'addImage', 'addOffsetDateText', 'addCounterText', 'btnObjectSets',
+  ]);
+
   const addButtonIds = [
     'addDataMatrix',
     'addFixedText',
@@ -211,23 +224,24 @@ test('the permanent Add section and collapsed proxy popover remain separate surf
   );
 });
 
-test('left-panel search preserves its query on Escape and clears it only through the close button', () => {
+test('left-panel search separates clearing from closing and handles Escape in the input', () => {
   const init = extractFunction(ui, 'initLeftPanelUi');
   const searchState = extractFunction(ui, 'setLeftPanelSearchOpen');
   const closeStart = init.indexOf('elBtnCloseFieldSearch');
   const collapseStart = init.indexOf('elBtnCollapseLeftPanel', closeStart);
   const closeHandler = init.slice(closeStart, collapseStart);
-  const escapeStart = init.indexOf('window.addEventListener("keydown"');
-  const resizeStart = init.indexOf('window.addEventListener("resize"', escapeStart);
-  const escapeHandler = init.slice(escapeStart, resizeStart);
+  const inputStart = ui.indexOf('let fieldSearchComposing = false;');
+  const inputHandlers = ui.slice(inputStart, ui.indexOf('elFieldFilterButtons.forEach', inputStart));
 
   assertSourceMatch(ui, /function\s+initLeftPanelUi\s*\(/, 'The focused left-panel initializer must exist');
   assertSourceMatch(ui, /\binitLeftPanelUi\s*\(\s*\)\s*;/, 'The left-panel initializer must run during UI startup');
-  assertSourceMatch(searchState, /if\s*\(options\.clear\)\s*\{[\s\S]*?elSearch\.value\s*=\s*["']["'][\s\S]*?renderFieldLists\s*\(\s*\)/, 'Clear must be an explicit search option');
-  assertSourceMatch(closeHandler, /setLeftPanelSearchOpen\(\s*false\s*,\s*\{[^}]*clear:\s*true[^}]*restoreFocus:\s*true[^}]*\}\s*\)/, 'The close button must clear and close search');
-  assertSourceMatch(escapeHandler, /if\s*\(leftPanelSearchOpen\)[\s\S]*?setLeftPanelSearchOpen\(\s*false\s*,\s*\{[^}]*restoreFocus:\s*true[^}]*\}\s*\)/, 'Escape must close an open search');
-  assertSourceLacks(escapeHandler, /clear\s*:/, 'Escape must preserve a non-empty search query');
-  assertSourceMatch(ui, /elSearch\.addEventListener\(["']input["']\s*,[\s\S]{0,180}syncLeftPanelSearchQueryState\s*\(\s*\)[\s\S]{0,100}renderFieldLists\s*\(\s*\)/, 'The existing fieldSearch input must drive filtering');
+  assertSourceMatch(searchState, /if\s*\(!leftPanelSearchOpen\s*\|\|\s*options\.clear\)/, 'Closing search must remove invisible filtering');
+  assertSourceMatch(closeHandler, /clearLeftPanelSearch\(\)/, 'The cross only clears the query');
+  assertSourceLacks(closeHandler, /setLeftPanelSearchOpen/, 'Clearing does not collapse the input');
+  assertSourceMatch(inputHandlers, /if \(elSearch\.value\.length\) clearLeftPanelSearch\(\);\s*else setLeftPanelSearchOpen\(false, \{ restoreFocus: true \}\)/, 'Escape clears first, then closes an empty search');
+  assertSourceMatch(inputHandlers, /event\.stopPropagation\(\)/, 'Handled Escape must not reach canvas shortcuts');
+  assertSourceMatch(inputHandlers, /fieldSearchComposing \|\| event\.isComposing/, 'IME input must finish before filtering or clearing');
+  assertSourceMatch(inputHandlers, /renderFieldLists\(\)/, 'The existing list renderer still drives filtering');
 });
 
 test('collapsed Add proxies delegate to canonical buttons and dismiss the popover', () => {
@@ -337,6 +351,7 @@ test('new left-panel strings exist in both dictionaries and are wired to static 
   const translations = loadTranslations();
   const requiredKeys = [
     'panel.tools.title',
+    'panel.tools.more',
     'panel.fields.title',
     'panel.fields.filter',
     'panel.printed.title',
@@ -368,6 +383,7 @@ test('new left-panel strings exist in both dictionaries and are wired to static 
     ['#leftPanelAddSectionTitle', 'panel.tools.title'],
     ['#leftAddObjectPopoverTitle', 'panel.tools.title'],
     ['#btnAddObjectCollapsed', 'panel.tools.title'],
+    ['#leftPanelAddMoreLabel', 'panel.tools.more'],
     ['#fieldBrowserTitle', 'panel.fields.title'],
     ['#fieldSearch', 'panel.search.placeholder'],
     ['#btnCloseFieldSearch', 'panel.closeSearch'],

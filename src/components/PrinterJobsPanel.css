@@ -1,0 +1,140 @@
+.printerConfig__views { display: flex; flex: 0 0 auto; gap: 8px; padding: 0 20px 12px; }
+.printerJobs { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 12px 20px 16px; gap: 12px; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.printerJobs[hidden] { display: none; }
+.printerJobs__toolbar, .printerJobs__receive, .printerJobs__send { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.printerJobs__send { --app-field-height: 40px; }
+.printerJobs__toolbar > .appSearchField { flex: 1 1 200px; }
+.printerJobs__table { flex: 1; min-height: 100px; overflow: auto; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--app-radius-s); }
+.printerJobs__table > table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .875rem; }
+.printerJobs__table th { position: sticky; top: 0; z-index: 1; background: var(--md-sys-color-surface); font-weight: 500; text-align: start; padding: 10px 12px; color: var(--md-sys-color-on-surface-variant); }
+.printerJobs__table th:last-child { width: 110px; text-align: end; }
+.printerJobs__table td { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.printerJobs__table td:last-child { padding: 10px 12px; text-align: end; white-space: nowrap; }
+.printerJobs td button { display: block; width: 100%; min-height: 40px; padding: 10px 12px; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.printerJobs__table tbody tr:hover { background: var(--md-sys-color-surface-container-highest); }
+.printerJobs__table tbody tr.is-selected { background: var(--app-state-selected); }
+.printerJobs__selection { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 12px; }
+.printerJobs__file { display: flex; align-items: center; min-width: 0; user-select: none; }
+.printerJobs__file > .printerJobs__selection { padding: 10px 0 10px 12px; }
+.printerJobs__file > button { min-width: 0; }
+.printerJobs__deleteList { max-height: min(40vh, 280px); overflow: auto; margin: 0; padding-left: 24px; overflow-wrap: anywhere; }
+.printerJobs__confirmOverlay { position: absolute; z-index: 8; inset: 0; display: grid; place-items: center; padding: 16px; border-radius: inherit; background: var(--md-sys-color-scrim); backdrop-filter: blur(2px); }
+.modal__card.printerJobs__confirm { display: flex; flex-direction: column; gap: 16px; width: min(480px, 100%); max-height: min(100%, calc(100dvh - 80px)); }
+.printerJobs__confirm .btn { white-space: nowrap; }
+.printerJobs__confirm .modal__title { margin: 0; }
+.printerJobs__confirm p { margin: 0; line-height: 1.5; }
+.printerJobs__confirm .printerJobs__deleteList { min-height: 0; flex-shrink: 1; }
+.printerJobs__confirm .modal__actions { flex: 0 0 auto; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin: 0; }
+.printerJobs__conflictComparison .modal__header { padding: 0; }
+.printerJobs__conflictComparison .modal__subtitle { overflow-wrap: anywhere; }
+.printerJobs__conflictComparison .templateComparison__tableWrap { min-height: 0; }
+.printerJobs__receive > span { flex: 1 1 180px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
+.printerJobs .btn--tonal.btn--danger:not(:disabled) { color: var(--md-sys-color-error); }
+.printerJobs__send { align-items: end; padding-top: 12px; border-block-start: var(--app-modal-divider); }
+.printerJobs__activeTemplate { flex: 1 1 200px; }
+.printerJobs__sendActions { position: relative; display: flex; flex: 0 0 auto; gap: 2px; }
+.printerJobs__sendActions > .btn:first-child { border-start-end-radius: 4px; border-end-end-radius: 4px; }
+.printerConfig .btn.printerJobs__templatesTrigger { width: var(--app-field-height); padding: 0; border-start-start-radius: 4px; border-end-start-radius: 4px; }
+.printerJobs__templateArrow { width: 18px; height: 18px; flex: 0 0 18px; fill: currentColor; transform: rotate(0deg); transform-origin: center; transition: transform 200ms ease; }
+.printerJobs__templatesTrigger[aria-expanded="true"] .printerJobs__templateArrow { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .printerJobs__templateArrow { transition: none; }
+}
+.printerJobs__templatesMenu.templateTabMenu { position: absolute; inset: auto 0 calc(100% + 8px) auto; z-index: 12; width: min(360px, calc(100vw - 64px)); min-width: 0; max-height: min(360px, 45vh); overflow-y: auto; }
+.printerJobs__templatesMenu .templateTabMenu__item { display: flex; justify-content: space-between; }
+.printerJobs__templatesMenu .templateTabMenu__item > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.printerJobs__unsaved { flex: 0 0 auto; color: var(--md-sys-color-primary); }
+.printerJobs__status { min-height: 1.5em; font-size: .8125rem; overflow-wrap: anywhere; }
+@media (max-width: 960px) {
+  .printerJobs__send { --app-field-height: 44px; }
+}
+@media (max-width: 720px) {
+  .printerJobs { overflow: auto; padding-inline: 12px; }
+  .printerJobs__table { flex-basis: 180px; flex-shrink: 0; }
+  .printerJobs__sendActions { width: 100%; }
+  .printerJobs__sendActions > .btn:first-child { flex: 1; }
+  .printerConfig__views { padding-inline: 12px; }
+}
+
+.printerJobs { --printer-jobs-gap: 14px; border-top: 0; padding: 0 24px 20px; gap: var(--printer-jobs-gap); }
+.printerJobs__table { background: var(--md-sys-color-surface); }
+.printerJobs td button { display: flex; align-items: center; gap: 10px; }
+.printerJobs td button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.printerJobs__file .printerConfig__icon { width: 16px; height: 16px; flex-basis: 16px; }
+.printerJobs__selectionSummary { display: flex; flex-direction: column; gap: 4px; }
+.printerJobs__selectionSummary > span { overflow: hidden; text-overflow: ellipsis; }
+.printerJobs__selectionSummary > small { color: var(--md-sys-color-on-surface-variant); font-size: .75rem; }
+.printerJobs__batchReveal {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-rows: 1fr;
+  margin-block-start: calc(-1 * var(--printer-jobs-gap));
+  opacity: 1;
+  transition: grid-template-rows 220ms ease, opacity 180ms ease;
+}
+.printerJobs__batchReveal[aria-hidden="true"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+.printerJobs__batchClip { min-height: 0; overflow: clip; }
+.printerJobs__batch { display: grid; gap: 6px; padding-block-start: var(--printer-jobs-gap); font-size: .875rem; }
+.printerJobs__batchHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.printerJobs__batchName { flex: 1 1 80px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: end; }
+.printerJobs__progress { display: flex; height: 6px; overflow: hidden; border-radius: var(--app-radius-xs); background: var(--md-sys-color-surface-container-highest); }
+.printerJobs__progressFill { flex: 0 0 auto; background: var(--md-sys-color-primary); transition: width 240ms ease; }
+.printerJobs__progressPending { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.printerJobs__progress[data-running="true"] .printerJobs__progressPending::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 32%;
+  border-radius: inherit;
+  background: var(--md-sys-color-primary);
+  opacity: .65;
+  animation: printerJobsProgress 1.2s ease-in-out infinite;
+}
+@keyframes printerJobsProgress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(313%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .printerJobs__batchReveal, .printerJobs__progressFill { transition: none; }
+  .printerJobs__progress[data-running="true"] .printerJobs__progressPending::before { animation: none; opacity: 0; }
+}
+.printerJobs__outcomes { flex: 0 0 auto; font-size: .875rem; }
+.printerJobs__outcomes > summary { cursor: pointer; color: var(--md-sys-color-on-surface-variant); }
+.printerJobs__outcomes ul { max-height: 120px; overflow: auto; margin: 8px 0 0; padding: 0; list-style: none; }
+.printerJobs__outcomes li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 4px 0; overflow-wrap: anywhere; }
+.printerJobs__restoreList { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
+.printerJobs__restoreList > label { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 40px; padding: 8px 10px; border-radius: var(--app-radius-s); cursor: pointer; }
+.printerJobs__restoreList > label:hover { background: var(--md-sys-color-surface-container-highest); }
+.printerJobs__restoreList > label > span { overflow-wrap: anywhere; min-width: 0; }
+.printerJobs__content { flex: 1; min-height: 100px; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; }
+.printerJobs__content > .printerJobs__table { min-width: 0; }
+.printerJobs__preview { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--app-radius-s); background: var(--md-sys-color-surface); }
+.printerJobs__previewHeader { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 48px; padding: 3px 10px 3px 12px; gap: 8px; border-bottom: 1px solid var(--md-sys-color-outline-variant); color: var(--md-sys-color-on-surface-variant); font-size: .875rem; }
+.printerJobs__previewHeader > span { font-weight: 500; }
+.printerJobs__previewActions { display: flex; flex: 0 0 auto; gap: 4px; }
+:is(.printerConfig, .templateVersions--history) .printerJobs__previewActions > .btn { min-height: 40px; padding-inline: 10px; font-size: .875rem; white-space: nowrap; }
+.printerJobs__previewViewport { flex: 1; min-height: 0; overflow: auto; }
+.printerJobs__previewNotice { display: flex; flex-direction: column; gap: 8px; max-height: 45%; overflow: auto; padding: 12px 16px; }
+.printerJobs__previewNotice > p { margin: 0; font-size: 1rem; white-space: pre-line; overflow-wrap: anywhere; }
+.printerJobs__previewNotice.is-centered { flex: 1; max-height: none; min-height: 0; justify-content: safe center; text-align: center; }
+.printerJobs__previewNotice.is-centered summary { justify-content: center; }
+.printerJobs__previewContent { height: 100%; min-height: 100%; display: flex; flex-direction: column; }
+.printerJobs__previewContent.is-changing { pointer-events: none; }
+.printerJobs__previewEmpty { flex: 1; min-height: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px 16px; color: var(--md-sys-color-on-surface-variant); text-align: center; font-size: .875rem; }
+.printerJobs__previewEmpty > .printerConfig__icon { width: 28px; height: 28px; opacity: .6; }
+.printerJobs__previewError { overflow-wrap: anywhere; }
+.printerJobs__previewError details { max-width: 100%; }
+.printerJobs__previewContent > .templateInspection { flex: 1; min-height: 0; gap: 0; }
+.printerJobs__previewContent > .templateInspection > .templateInspection__meta { order: 1; flex: 0 0 auto; padding: 12px 16px; gap: 6px 10px; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.printerJobs__previewContent > .templateInspection > .templateInspection__sheetWrap { flex: 1; min-height: 0; border-radius: 0; padding: 20px 16px; background: transparent; }
+.printerJobs__previewContent > .templateComparison { padding: 12px; }
+.printerJobs__checks { max-height: 160px; overflow: auto; flex: 0 0 auto; font-size: .875rem; }
+.printerJobs__checks summary { cursor: pointer; margin-bottom: 6px; }
+@media(max-width: 960px) { .printerJobs__previewHeader { min-height: 52px; } :is(.printerConfig, .templateVersions--history) .printerJobs__previewActions > .btn { min-height: 44px; } }
+@media(max-width: 720px) { .printerJobs__content { display: flex; flex-direction: column; flex: 0 0 auto; } .printerJobs__content > .printerJobs__table { flex: 0 0 200px; } .printerJobs__preview { height: 300px; flex: 0 0 300px; } }
+@media (max-width: 720px) {
+  .printerJobs { padding-inline: 16px; }
+  .printerJobs__receive > span { flex-basis: 100%; }
+  .printerJobs__receive > .btn { flex: 1; padding-inline: 8px; font-size: .875rem; gap: 6px; }
+  .printerJobs__receive > .btn .printerConfig__icon { width: 16px; height: 16px; flex-basis: 16px; }
+}

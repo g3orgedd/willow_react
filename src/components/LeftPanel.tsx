@@ -1,5 +1,9 @@
 import { useId } from 'react';
 
+function openObjectSets(trigger: HTMLButtonElement) {
+  window.dispatchEvent(new CustomEvent('glyph:open-object-sets', { detail: trigger }));
+}
+
 function HiddenCanvasToggleIcon() {
   const maskId = useId();
 
@@ -64,10 +68,11 @@ export function LeftPanel() {
               <input id="fieldSearch" className="input panelSearch" type="search" placeholder="Search objects" tabIndex={-1} />
               <button
                 id="btnCloseFieldSearch"
-                className="btn btn--ghost leftPanelSearch__close"
+                className="btn btn--text leftPanelSearch__close"
                 type="button"
-                aria-label="Clear and close search"
+                aria-label="Clear search"
                 tabIndex={-1}
+                hidden
               >
                 <img className="btnIcon" src="/resourses/Icons/close_24dp.svg" alt="" aria-hidden="true" />
               </button>
@@ -140,6 +145,19 @@ export function LeftPanel() {
               <img className="btnIcon" src="/resourses/Icons/search_24dp.svg" alt="" aria-hidden="true" />
             </button>
             <button
+              id="btnObjectSetsCollapsed"
+              className="btn btn--ghost leftPanelIconButton"
+              type="button"
+              aria-label="Object sets"
+              aria-haspopup="dialog"
+              aria-controls="objectSetsPopover"
+              aria-expanded="false"
+              tabIndex={-1}
+              onClick={event => openObjectSets(event.currentTarget)}
+            >
+              <img className="btnIcon" src="/resourses/Icons/toolbox/cards_stack_24dp.svg" alt="" aria-hidden="true" />
+            </button>
+            <button
               id="btnShowHiddenOnCanvasCollapsed"
               className="btn btn--ghost leftPanelIconButton"
               type="button"
@@ -162,9 +180,19 @@ export function LeftPanel() {
               <span>DataMatrix</span>
             </button>
 
+            <button className="btn btn--ghost toolButton" id="addCode128" type="button">
+              <img className="buttonIcon" src="/resourses/Icons/barcode_24dp.svg" alt="" aria-hidden="true" />
+              <span>Code 128</span>
+            </button>
+
             <button className="btn btn--ghost toolButton" id="addFixedText" type="button">
               <img className="buttonIcon" src="/resourses/Icons/text_fields_24dp.svg" alt="" aria-hidden="true" />
               <span>Text</span>
+            </button>
+
+            <button className="btn btn--ghost toolButton" id="addTextBlock" type="button">
+              <img className="buttonIcon" src="/resourses/Icons/text_ad_24dp.svg" alt="" aria-hidden="true" />
+              <span>Text block</span>
             </button>
 
             <button className="btn btn--ghost toolButton" id="addDateText" type="button">
@@ -176,17 +204,37 @@ export function LeftPanel() {
               <img className="buttonIcon" src="/resourses/Icons/clock_loader_24dp.svg" alt="" aria-hidden="true" />
               <span>Time</span>
             </button>
-
-            <button className="btn btn--ghost toolButton" id="addOffsetDateText" type="button">
-              <img className="buttonIcon" src="/resourses/Icons/move_up_24dp.svg" alt="" aria-hidden="true" />
-              <span>Offset</span>
-            </button>
-
-            <button className="btn btn--ghost toolButton" id="addCounterText" type="button">
-              <img className="buttonIcon" src="/resourses/Icons/decimal_increase_24dp.svg" alt="" aria-hidden="true" />
-              <span>Counter</span>
-            </button>
           </div>
+
+          <details className="appDisclosure leftPanelAddMore">
+            <summary className="btn btn--ghost" id="leftPanelAddMoreLabel">More tools</summary>
+            <div className="toolgrid leftPanelAddGrid">
+              <button className="btn btn--ghost toolButton" id="addQr" type="button">
+                <img className="buttonIcon" src="/resourses/Icons/qr_24dp.svg" alt="" aria-hidden="true" />
+                <span>QR code</span>
+              </button>
+
+              <button className="btn btn--ghost toolButton" id="addImage" type="button">
+                <img className="buttonIcon" src="/resourses/Icons/toolbox/image_24dp.svg" alt="" aria-hidden="true" />
+                <span>Image</span>
+              </button>
+
+              <button className="btn btn--ghost toolButton" id="addOffsetDateText" type="button">
+                <img className="buttonIcon" src="/resourses/Icons/move_up_24dp.svg" alt="" aria-hidden="true" />
+                <span>Offset</span>
+              </button>
+
+              <button className="btn btn--ghost toolButton" id="addCounterText" type="button">
+                <img className="buttonIcon" src="/resourses/Icons/decimal_increase_24dp.svg" alt="" aria-hidden="true" />
+                <span>Counter</span>
+              </button>
+
+              <button id="btnObjectSets" className="btn btn--ghost toolButton" type="button" aria-label="Object sets" aria-haspopup="dialog" aria-controls="objectSetsPopover" aria-expanded="false" onClick={event => openObjectSets(event.currentTarget)}>
+                <img className="buttonIcon" src="/resourses/Icons/toolbox/cards_stack_24dp.svg" alt="" aria-hidden="true" />
+                <span>Sets</span>
+              </button>
+            </div>
+          </details>
         </section>
 
         <button
@@ -217,9 +265,29 @@ export function LeftPanel() {
             <span>DataMatrix</span>
           </button>
 
+          <button className="btn btn--ghost toolButton" data-add-object-target="addQr" type="button">
+            <img className="buttonIcon" src="/resourses/Icons/qr_24dp.svg" alt="" aria-hidden="true" />
+            <span>QR code</span>
+          </button>
+
+          <button className="btn btn--ghost toolButton" data-add-object-target="addCode128" type="button">
+            <img className="buttonIcon" src="/resourses/Icons/barcode_24dp.svg" alt="" aria-hidden="true" />
+            <span>Code 128</span>
+          </button>
+
           <button className="btn btn--ghost toolButton" data-add-object-target="addFixedText" type="button">
             <img className="buttonIcon" src="/resourses/Icons/text_fields_24dp.svg" alt="" aria-hidden="true" />
             <span>Text</span>
+          </button>
+
+          <button className="btn btn--ghost toolButton" data-add-object-target="addTextBlock" type="button">
+            <img className="buttonIcon" src="/resourses/Icons/text_ad_24dp.svg" alt="" aria-hidden="true" />
+            <span>Text block</span>
+          </button>
+
+          <button className="btn btn--ghost toolButton" data-add-object-target="addImage" type="button">
+            <img className="buttonIcon" src="/resourses/Icons/toolbox/image_24dp.svg" alt="" aria-hidden="true" />
+            <span>Image</span>
           </button>
 
           <button className="btn btn--ghost toolButton" data-add-object-target="addDateText" type="button">

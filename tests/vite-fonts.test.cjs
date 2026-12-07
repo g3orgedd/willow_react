@@ -72,6 +72,19 @@ test('font middleware rejects remote peers, nonlocal Host names and cross-origin
   assert.equal(isLoopbackAddress('127.1.2.3'), true);
 });
 
+test('font bridge retains block layout settings and rejects malformed frames', async () => {
+  const dependencies = services(), bridge = createViteFontBridge(dependencies);
+  const block = {width:2001,height:1999,minFontSize:4,justification:2,hyphenation:true,compatibility:0};
+  const response = await request(bridge, {method:'POST',url:'/__glyph_fonts/render',body:JSON.stringify({text:'One\nTwo',block})});
+  assert.equal(response.statusCode,200);
+  assert.deepEqual(dependencies.calls[0].block,block);
+  for (const invalid of [{width:0},{height:-1},{minFontSize:0},{justification:4},{width:1.5}]) {
+    const response = await request(bridge,{method:'POST',url:'/__glyph_fonts/render',body:JSON.stringify({text:'One',block:{...block,...invalid}})});
+    assert.equal(response.statusCode,400);
+  }
+  assert.equal(dependencies.calls.length,1);
+});
+
 test('font middleware rejects invalid methods, content types, malformed JSON and invalid native parameters', async () => {
   const dependencies = services();
   const bridge = createViteFontBridge(dependencies);

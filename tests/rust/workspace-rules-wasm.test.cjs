@@ -1,0 +1,20 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
+test('workspace component contracts execute inside the actual Rust WASM binary', async t => {
+  const root = path.resolve(__dirname, '../..');
+  const host = vm.createContext({ WebAssembly, Response, TextEncoder, TextDecoder });
+  vm.runInContext(fs.readFileSync(path.join(root, 'public/modules/rust-core.js'), 'utf8'), host);
+  const wasm = await host.createGlyphRust(fs.readFileSync(path.join(root, 'public/native/glyph_core.wasm')));
+  const filename = path.join(__dirname, 'workspace-rules.test.cjs');
+  const original = require('node:module').createRequire(filename), tests = [], hooks = [];
+  const collect = (name, action) => tests.push([name, action]); collect.after = action => hooks.push(action);
+  const source = fs.readFileSync(filename, 'utf8'), ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true);
+  const entry = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'engine');
+  assert.ok(entry);
+  const replacement = `async function engine(){return {call(method,args){calls.add(method);return injectedEngine.call(method,args);},callUtf16(method,args){calls.add(method);return injectedEngine.callUtf16(method,args);}};}`;
+  const wrapped = source.slice(0, entry.getStart(ast)) + replacement + source.slice(entry.end);
+  vm.compileFunction(wrapped, ['require', '__dirname', '__filename', 'injectedEngine'], { filename })(name => name === 'node:test' ? collect : original(name), __dirname, filename, wasm);
+  for (const [name, action] of tests) await t.test(name, action);
+  for (const hook of hooks) await hook();
+});

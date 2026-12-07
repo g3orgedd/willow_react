@@ -1,0 +1,90 @@
+.windowTitleBar,
+.windowTitleBar + .topbar,
+.windowTitleBar__controls--modal {
+  --window-title-bar-button-size: 32px;
+  --window-title-bar-block-inset: 4px;
+  --window-title-bar-inline-inset: 12px;
+  --window-title-bar-height: calc(var(--window-title-bar-button-size) + 2 * var(--window-title-bar-block-inset));
+}
+
+.windowTitleBar {
+  position: sticky;
+  top: 0;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--window-title-bar-height);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+
+.windowTitleBar__drag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding-inline: var(--window-title-bar-inline-inset);
+  font-size: .8125rem;
+  font-weight: 600;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.windowTitleBar__drag img {
+  padding: 2px;
+  border-radius: 4px;
+  background: #e5e7eb;
+}
+
+.windowTitleBar__controls {
+  display: grid;
+  grid-template-columns: repeat(3, var(--window-title-bar-button-size));
+  flex: none;
+  gap: 4px;
+  padding: 0;
+  padding-inline-end: var(--window-title-bar-inline-inset);
+  -webkit-app-region: no-drag;
+}
+
+.windowTitleBar__controls--modal {
+  position: fixed;
+  inset: var(--window-title-bar-block-inset) 0 auto auto;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.windowTitleBar__controls > .windowTitleBar__button {
+  width: var(--window-title-bar-button-size);
+  min-width: var(--window-title-bar-button-size);
+  height: var(--window-title-bar-button-size);
+  min-height: var(--window-title-bar-button-size);
+  border-radius: 8px;
+}
+
+.windowTitleBar__controls > .windowTitleBar__button:not(:hover) {
+  background: transparent;
+}
+
+.windowTitleBar__button:focus-visible:not([data-pointer-focus]) {
+  box-shadow: inset 0 0 0 2px var(--md-sys-color-primary);
+}
+
+/* Hide the title bar surface without moving the toolbar. */
+body:has(.modal:not(.hidden, [hidden], [aria-hidden="true"]), dialog:modal)
+  :is(.windowTitleBar, .windowTitleBar__drag) {
+  visibility: hidden;
+  -webkit-app-region: no-drag;
+}
+
+/* Window buttons stay above the backdrop of CSS modals. */
+.windowTitleBar > .windowTitleBar__controls {
+  visibility: visible;
+}
+
+.windowTitleBar + .topbar {
+  top: var(--window-title-bar-height);
+}

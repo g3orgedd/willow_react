@@ -132,13 +132,13 @@ test('Inspector collapse is accessible and persisted for the browser session', (
   );
 
   assertSourceMatch(styles, /\.inspectorCollapsedRail\s*\{[^}]*display:\s*none;/s);
-  assertCssRuleIncludes(
-    '#inspectorPanel .inspectorCollapsedRail',
-    /display:\s*(?:flex|grid|block|inline-flex);/,
+  assertSourceMatch(
+    styles,
+    /#inspectorPanel \.inspectorCollapsedRail\s*\{[^}]*display:\s*(?:flex|grid|block|inline-flex);/s,
     'Desktop Inspector must keep its collapsed rail mounted for animation'
   );
   assertCssRuleIncludes(
-    '#inspectorPanel.inspector--collapsed .inspectorExpanded',
+    '#inspectorPanel.inspector--collapsed .inspectorBody',
     /opacity:\s*0;/,
     'Collapsed Inspector must fade its expanded content'
   );
@@ -154,7 +154,7 @@ test('Inspector collapse is accessible and persisted for the browser session', (
   );
   assertSourceMatch(
     styles,
-    /\.inspectorCollapsedRail__chevron\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*flex:\s*0\s*0\s*36px;/s,
+    /#inspectorPanel \.inspectorCollapsedRail\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*min-height:\s*36px;/s,
     'Collapsed and expanded Inspector arrow buttons must use the same 36px size'
   );
   assertSourceMatch(
@@ -169,7 +169,7 @@ test('Inspector collapse is accessible and persisted for the browser session', (
   );
   assertSourceMatch(
     styles,
-    /#inspectorPanel \.inspectorExpanded\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*translateX\(0\);[^}]*opacity\s*180ms\s*ease[^}]*transform\s*240ms\s*cubic-bezier\(0\.2,\s*0,\s*0,\s*1\)/s,
+    /#inspectorPanel \.inspectorHeader\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*translateX\(0\);[^}]*opacity\s*170ms\s*ease[^}]*transform\s*240ms\s*cubic-bezier\(0\.2,\s*0,\s*0,\s*1\)/s,
     'Expanded Inspector content must reuse the template-builder fade and movement'
   );
 });
@@ -255,10 +255,10 @@ test('Expanded Inspector matches the compact left-panel width', () => {
     /--app-right-track:\s*minmax\(280px,\s*var\(--app-panel-right\)\);/,
     'The app grid must not retain the former 336px Inspector minimum'
   );
-  assertSourceMatch(
+  assertSourceLacks(
     styles,
-    /\.inspector\s*\{[^}]*--inspector-expanded-width:\s*var\(--app-panel-right\);/s,
-    'Inspector content must reuse the shared right-panel width token'
+    /var\(--inspector-expanded-width\)/,
+    'Inspector content must not depend on an undefined legacy width token'
   );
 });
 
@@ -274,8 +274,8 @@ test('Inspector sections share one symmetric horizontal content inset', () => {
     'Property sections must not add a second horizontal inset'
   );
   assertCssRuleIncludes('.inspectorSection__title', /padding-inline:\s*0;/);
-  assertCssRuleIncludes('.inspectorDisclosure__summary', /padding:\s*2px\s+0;/);
-  assertCssRuleIncludes('.inspectorDisclosure__body', /padding:\s*0\s+0\s+10px;/);
+  assertCssRuleIncludes('.inspectorSection__body', /padding-inline:\s*2px;/);
+  assertCssRuleIncludes('.inspectorSection__body', /margin-inline:\s*-2px;/);
   assertSourceMatch(
     styles,
     /\.inspector \.inspectorFieldPanel \.fieldRow label,[\s\S]{0,180}padding:\s*0;/,
@@ -333,27 +333,9 @@ test('Inspector navigation controls use the supplied SVG assets', () => {
   );
 });
 
-test('Inspector disclosure arrows use centered down and up SVG assets', () => {
-  const disclosureIcons = ['arrow_drop_down.svg', 'arrow_drop_up.svg'];
-  for (const iconName of disclosureIcons) {
-    assert.ok(
-      fs.existsSync(path.join(root, 'public', 'resourses', 'Icons', iconName)),
-      `${iconName} must be available from the public icon directory`
-    );
-    assertSourceMatch(styles, new RegExp(`url\\(["']?/resourses/Icons/${iconName.replace('.', '\\.')}["']?\\)`));
-  }
-
-  assertSourceLacks(styles, /\.inspectorDisclosure__summary::after\s*\{[^}]*content:\s*["']›["']/s);
-  assertSourceMatch(
-    styles,
-    /\.inspectorDisclosure__summary::after\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px;[^}]*mask-position:\s*center;[^}]*mask-size:\s*24px 24px;/s,
-    'Disclosure icon must be centered as a 24px mask in a fixed 32px area'
-  );
-  assertSourceMatch(
-    styles,
-    /\.inspectorDisclosure__summary\s*\{[^}]*font-size:\s*1rem;/s,
-    'Disclosure title must use a 1rem font size'
-  );
+test('Inspector section controls rotate a stroke when switching between plus and minus', () => {
+  assertSourceMatch(styles, /\.inspectorSection__toggle::after\s*\{[^}]*transform:\s*rotate\(0deg\);[^}]*transition:\s*transform\b/);
+  assertCssRuleIncludes('.inspectorSection__toggle[aria-expanded="false"]::after', /transform:\s*rotate\(90deg\)/);
 });
 
 test('Custom select menu is layered above Inspector popovers', () => {

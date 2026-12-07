@@ -7,7 +7,7 @@ const vm = require('node:vm');
 function loadBuildCommonProps() {
   const filename = path.join(__dirname, '..', 'public', 'modules', '40-editor.js');
   const source = fs.readFileSync(filename, 'utf8');
-  const start = source.indexOf('function buildCommonProps');
+  const start = source.indexOf('function getInspectorFieldModel');
   const end = source.indexOf('function createFieldNameInput');
   assert.ok(start >= 0 && end > start, 'common properties builder must remain extractable');
 
@@ -49,7 +49,7 @@ function loadBuildCommonProps() {
     createFieldNameInput: () => ({ kind: 'name' }),
     buildFixedTextEntryModeSelect: () => ({ kind: 'fixed-text-mode' }),
     inputText: () => ({ kind: 'text' }),
-    inputMaxCharacters: () => ({ kind: 'max-characters' }),
+    maxCharactersStub: () => fieldRow('field.maxCharacters', { kind: 'max-characters' }),
     inputNumber: () => ({ kind: 'number' }),
     selectOrientation: () => ({ kind: 'orientation' }),
     internalToMm: (value) => value,
@@ -62,7 +62,8 @@ function loadBuildCommonProps() {
   };
   context.globalThis = context;
   vm.createContext(context);
-  vm.runInContext(`${source.slice(start, end)}\nglobalThis.buildCommonProps = buildCommonProps;`, context, { filename });
+  vm.runInContext(`${source.slice(start, end)}\nbuildMaxCharactersControl = maxCharactersStub;\nglobalThis.buildCommonProps = buildCommonProps;`,
+    context, { filename });
   return context.buildCommonProps;
 }
 
@@ -101,9 +102,14 @@ test('DataMatrix common properties omit type and maximum characters', () => {
     true,
     'DataMatrix name must span the full Basic section width'
   );
+  assert.equal(
+    panel.children.find((child) => child.label === 'field.rotation').classList.contains('fieldRow--fullWidth'),
+    true,
+    'The four rotation choices must span the full Geometry section width'
+  );
 });
 
-test('non-DataMatrix fields retain type and maximum characters', () => {
+test('fixed text retains its editable type and maximum characters', () => {
   const buildCommonProps = loadBuildCommonProps();
   const panel = buildCommonProps(makeField());
 
@@ -137,6 +143,15 @@ test('non-DataMatrix fields retain type and maximum characters', () => {
     true,
     'Maximum characters must span a separate full-width row'
   );
+});
+
+test('fields with no type chooser omit the disabled type row', () => {
+  const buildCommonProps = loadBuildCommonProps();
+  for (const fldType of ['DateText', 'OffsetDateText', 'TimeText', 'ComplexText', 'CounterText']) {
+    const labels = propertyLabels(buildCommonProps(makeField({ fldType })));
+    assert.equal(labels.includes('field.type'), false, fldType);
+    assert.ok(labels.includes('field.name'), fldType);
+  }
 });
 
 test('Object and Template properties keep dedicated contextual inspector hosts', () => {
@@ -184,15 +199,17 @@ test('Object value field spans the full inspector width', () => {
   assert.match(styles.slice(fullWidthRuleStart, fullWidthRuleStart + 360), /grid-column:\s*1\s*\/\s*-1;/);
 });
 
-test('Multi-selection rotation and font size controls span the full inspector width', () => {
+test('Multi-selection keeps rotation full width and pairs font size with XMag', () => {
   const editor = fs.readFileSync(path.join(__dirname, '..', 'public', 'modules', '40-editor.js'), 'utf8');
   const start = editor.indexOf('function buildMultiSelectionProps');
   const end = editor.indexOf('function buildCommonProps', start);
   assert.ok(start >= 0 && end > start, 'multi-selection property builder must remain extractable');
   const multiProps = editor.slice(start, end);
 
-  assert.match(multiProps, /appendInspectorItem\(wrap, "geometry", fieldRow\(t\("field\.rotation"\),[\s\S]*?\)\), \{ fullWidth: true \}\);/);
-  assert.match(multiProps, /appendInspectorItem\(wrap, "text", fieldRow\(t\("field\.fontSize"\), createMultiFontSizeInput\(fontFields\)\), \{ fullWidth: true \}\);/);
+  assert.match(multiProps, /appendInspectorItem\(wrap, "geometry", fieldRow\(t\("field\.rotation"\), selectOrientation\(firstRotation,[\s\S]*?\{ mixed: hasMixedRotation \}\)\), \{ fullWidth: true \}\);/);
+  assert.match(multiProps, /fontInputs\.className = "inspectorSection__grid inspectorSection__grid--twoColumns"/);
+  assert.match(multiProps, /fontInputs\.appendChild\(fieldRow\(t\("field\.fontSize"\), createMultiFontSizeInput\(fontFields\)\)\);\s*fontInputs\.appendChild\(fieldRow\(t\("field\.xMag"\), createMultiXMagInput\(fontFields\)\)\);/);
+  assert.match(multiProps, /appendInspectorItem\(wrap, "text", fontInputs, \{ fullWidth: true \}\);/);
 });
 
 test('DataMatrix modal and template builder share the segmented SN length control', () => {

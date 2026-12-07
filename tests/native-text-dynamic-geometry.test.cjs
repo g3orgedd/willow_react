@@ -36,7 +36,7 @@ function load(field) {
     pushHistory() {}, renderSelectionPanels() {},
   };
   vm.createContext(context);
-  for (const filename of ['04-native-text-preview.js', '30-rendering.js']) {
+  for (const filename of ['04-native-text-preview.js', '08-image-preview.js', '30-rendering.js']) {
     const fullPath = path.join(__dirname, '../public/modules', filename);
     vm.runInContext(fs.readFileSync(fullPath, 'utf8'), context, { filename: fullPath });
   }
@@ -78,9 +78,15 @@ test('ordinary live clock ticks keep imported geometry intact and do not mark th
   const field = makeField('TimeText', 'HH:mm');
   field.previewValue = '12:34';
   const { context } = load(field);
+  const preview = { value: field.previewValue };
+  context.elPropsPanel.querySelector = (selector) => {
+    assert.equal(selector, '[data-dynamic-preview-value="1"]');
+    return preview;
+  };
   context.trackNativeDynamicTextGeometry(field);
   field.previewValue = '12:35';
   context.refreshSelectedDynamicFieldPreview();
+  assert.equal(preview.value, '12:35');
   await new Promise((resolve) => setImmediate(resolve));
   await context.ensureNativeTextGeometry([field]);
   assert.deepEqual(field.geom, { x: 123, y: 234, w: 999, h: 333 });

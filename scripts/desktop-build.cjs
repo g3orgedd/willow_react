@@ -23,7 +23,7 @@ function timestamp() {
 function assertInsideWorkspace(targetPath) {
   const resolved = path.resolve(workspace, targetPath);
   const relative = path.relative(workspace, resolved);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new Error(`Refusing to use output outside workspace: ${resolved}`);
   }
   return resolved;
@@ -58,7 +58,7 @@ const builderCli = path.join(workspace, "node_modules", "electron-builder", "cli
 
 const result = spawnSync(
   process.execPath,
-  [builderCli, "--win", `--config.directories.output=${outputDir}`],
+  [builderCli, "--win", "--publish", "never", `--config.directories.output=${outputDir}`],
   {
     cwd: workspace,
     env: process.env,

@@ -676,7 +676,7 @@ test('FixedLen follows the text-entry model instead of MaxNoOfChars alone', () =
   assert.doesNotMatch(staticXml, /<FixedLen\/>/);
 });
 
-test('an imported MaxNoOfChars edit is upserted without inventing FixedLen', () => {
+test('an imported MaxNoOfChars can be added and removed independently of FixedLen', () => {
   const api = loadCanonicalCiffApi();
   const field = api.createFixedTextField({ name: 'LIMITED', value: 'ABC' });
   const sourceXml = api.buildFieldXmlOneLine(field);
@@ -689,6 +689,12 @@ test('an imported MaxNoOfChars edit is upserted without inventing FixedLen', () 
   const fieldBlock = getFieldBlock(patched, field.name);
   assert.match(fieldBlock, /<DataType>0<\/DataType><MaxNoOfChars>7<\/MaxNoOfChars><Default>/);
   assert.doesNotMatch(fieldBlock, /<FixedLen\/>/);
+
+  field.data.maxChars = null;
+  const cleared = getFieldBlock(api.patchFieldsLosslessV2(patched), field.name);
+  assert.doesNotMatch(cleared, /<MaxNoOfChars\b/);
+  assert.doesNotMatch(cleared, /<FixedLen\b/);
+  assert.match(cleared, /<Default><!\[CDATA\[ABC\]\]><\/Default>/);
 });
 
 test('lossless field matching decodes XML entities and replacement names treat dollar tokens literally', () => {

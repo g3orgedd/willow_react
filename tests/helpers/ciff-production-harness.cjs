@@ -12,6 +12,7 @@ const CLST_ENCRYPTION_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', 'cls
 const CLST_TAG_DATA_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', 'clst', 'tag-data.js');
 const CLST_VERSION_INFO_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', 'clst', 'version-info.js');
 const XML_LOAD_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', '20-xml-load.js');
+const GRAPHICS_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', '08-image-preview.js');
 const RENDERING_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', '30-rendering.js');
 const SAVE_MODULE = path.join(PROJECT_ROOT, 'public', 'modules', '60-history-save.js');
 
@@ -412,6 +413,7 @@ function createProductionCiffRuntime(bytes, options = {}) {
   const calculatedDataModule = path.join(PROJECT_ROOT, 'public/modules/clst/calculated-data.js');
   vm.runInContext(fs.readFileSync(calculatedDataModule, 'utf8'), context, { filename: calculatedDataModule });
   vm.runInContext(fs.readFileSync(CLST_VERSION_INFO_MODULE, 'utf8'), context, { filename: CLST_VERSION_INFO_MODULE });
+  vm.runInContext(fs.readFileSync(GRAPHICS_MODULE, 'utf8'), context, { filename: GRAPHICS_MODULE });
   vm.runInContext(fs.readFileSync(XML_LOAD_MODULE, 'utf8'), context, { filename: XML_LOAD_MODULE });
   vm.runInContext(fs.readFileSync(RENDERING_MODULE, 'utf8'), context, { filename: RENDERING_MODULE });
   context.validatePrintableFieldsInsideArea = () => ({ invalidPrintableFieldNames: [] });

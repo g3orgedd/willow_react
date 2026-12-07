@@ -57,8 +57,10 @@ function readJsonBody(request) {
 }
 
 function createViteFontBridge(options = {}) {
-  const catalog = options.catalog ?? createFontCatalogService();
-  const renderer = options.renderer ?? createFontRendererService({ watchSource: true });
+  const native = process.env.VITE_GLYPH_RUST === '1' && process.platform === 'win32' && !options.catalog && !options.renderer
+    ? require('../electron/rust-runtime.cjs').createRustFontService() : null;
+  const catalog = options.catalog ?? native ?? createFontCatalogService();
+  const renderer = options.renderer ?? native ?? createFontRendererService({ watchSource: true });
   let disposed = false;
 
   async function middleware(request, response, next) {

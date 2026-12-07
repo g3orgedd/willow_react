@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
-import functionalityMarkdown from '../../FUNCTIONALITY.md?raw';
-import changelogMarkdown from '../../CHANGELOG.md?raw';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
+import functionalitySource from '../../FUNCTIONALITY.md?raw';
+import changelogSource from '../../CHANGELOG.md?raw';
+import { ModalCloseButton } from './ModalCloseButton';
 
 function renderInline(text: string): ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter(Boolean);
@@ -20,6 +21,7 @@ function splitTableRow(line: string): string[] {
 }
 
 function MarkdownDocument({ source }: { source: string }) {
+  if (!source) return null;
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
   let index = 0;
@@ -96,6 +98,15 @@ function MarkdownDocument({ source }: { source: string }) {
 }
 
 export function DocumentationModal() {
+  type DocumentName = 'functionality' | 'changelog' | null;
+  const [visibleDocument, setVisibleDocument] = useState<DocumentName>(null);
+  useLayoutEffect(() => {
+    const change = (event: Event) => setVisibleDocument((event as CustomEvent<DocumentName>).detail);
+    window.addEventListener('glyph:documentation-changed', change);
+    return () => window.removeEventListener('glyph:documentation-changed', change);
+  }, []);
+  const functionalityMarkdown = visibleDocument === 'functionality' ? functionalitySource : '';
+  const changelogMarkdown = visibleDocument === 'changelog' ? changelogSource : '';
   return (
     <div id="documentationModal" className="modal modal--documentation hidden" aria-hidden="true">
       <div className="modal__backdrop" data-modal-close="1"></div>
@@ -106,7 +117,10 @@ export function DocumentationModal() {
         aria-labelledby="documentationModalTitle"
       >
         <div className="modal__header documentationModal__header">
-          <div className="modal__title" id="documentationModalTitle">Functionality</div>
+          <div className="modal__topline">
+            <div className="modal__title" id="documentationModalTitle">Functionality</div>
+            <ModalCloseButton dismissAction="btnCloseDocumentation" />
+          </div>
         </div>
 
         <div className="documentationModal__content">

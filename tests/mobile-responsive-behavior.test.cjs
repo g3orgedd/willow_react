@@ -21,25 +21,47 @@ function eventTarget() {
   };
 }
 
-test('host resize coalesces layout events, keeps stage geometry, and avoids resize feedback', () => {
+function canvasResizeHarness(pixelRatio = 1) {
   const window = Object.assign(eventTarget(), { visualViewport: eventTarget() });
   const frames = [];
   const hostRect = { width: 320, height: 350 };
   let stageSize = { width: 320, height: 350 };
-  let resizeCount = 0;
-  let drawCount = 0;
-  let rulerCount = 0;
+  const calls = { resize: 0, draw: 0, rulers: 0 };
+  const canvases = Array.from({ length: 3 }, () => ({ width: 0, height: 0, style: {} }));
+  // Konva assigns fractional CSS sizes but HTMLCanvasElement truncates its
+  // physical size to integer backing pixels.
+  const setBackingSizes = () => {
+    for (const canvas of canvases) {
+      canvas.width = Math.trunc(stageSize.width * pixelRatio);
+      canvas.height = Math.trunc(stageSize.height * pixelRatio);
+      canvas.style.width = stageSize.width + 'px';
+      canvas.style.height = stageSize.height + 'px';
+    }
+  };
+  setBackingSizes();
+  const layers = canvases.map(canvas => ({
+    getCanvas: () => ({ getPixelRatio: () => pixelRatio }),
+    getNativeCanvasElement: () => canvas,
+  }));
   let observer;
   const stage = {
     x: 37, y: -18, scale: 1.4,
-    size(value) { if (value) { stageSize = value; resizeCount++; } return stageSize; },
-    batchDraw() { drawCount++; },
+    getLayers: () => layers,
+    size(value) {
+      if (value) {
+        stageSize = value;
+        calls.resize++;
+        setBackingSizes();
+      }
+      return stageSize;
+    },
+    batchDraw() { calls.draw++; },
   };
   const host = { getBoundingClientRect: () => hostRect };
   const context = vm.createContext({
     window, stage, elCanvasHost: host,
     requestAnimationFrame: (callback) => { frames.push(callback); return frames.length; },
-    renderRulers: () => { rulerCount++; },
+    renderRulers: () => { calls.rulers++; },
     ResizeObserver: class {
       constructor(callback) { this.callback = callback; observer = this; }
       observe(target) { assert.equal(target, host); }
@@ -47,32 +69,65 @@ test('host resize coalesces layout events, keeps stage geometry, and avoids resi
   });
   vm.runInContext(ui.slice(ui.indexOf('let canvasResizeFrame'), ui.indexOf('function refreshCanvasSizeAfterPanelMove()')), context);
   context.initCanvasHostResize();
+  return { window, observer, frames, hostRect, stage, calls, canvases };
+}
+
+test('host resize coalesces layout events, keeps stage geometry, and avoids resize feedback', () => {
+  const { window, observer, frames, hostRect, stage, calls } = canvasResizeHarness();
   observer.callback();
   window.dispatch('resize');
   window.visualViewport.dispatch('resize');
   assert.equal(frames.length, 1);
   frames.shift()();
-  assert.equal(resizeCount, 0);
-  assert.equal(rulerCount, 1, 'same-size window/DPR changes still refresh rulers');
+  assert.equal(calls.resize, 0);
+  assert.equal(calls.rulers, 1, 'same-size window/DPR changes still refresh rulers');
 
   hostRect.height = 275;
   observer.callback();
   observer.callback();
   assert.equal(frames.length, 1);
   frames.shift()();
-  assert.equal(stageSize.height, 275);
-  assert.equal(resizeCount, 1);
-  assert.equal(drawCount, 1);
+  assert.equal(stage.size().height, 275);
+  assert.equal(calls.resize, 1);
+  assert.equal(calls.draw, 1);
   observer.callback();
   frames.shift()();
-  assert.equal(resizeCount, 1, 'unchanged observer notification must not resize again');
-  assert.equal(rulerCount, 2);
+  assert.equal(calls.resize, 1, 'unchanged observer notification must not resize again');
+  assert.equal(calls.rulers, 2);
   assert.deepEqual([stage.x, stage.y, stage.scale], [37, -18, 1.4]);
 
   hostRect.height = 0;
   observer.callback();
   frames.shift()();
-  assert.equal(stageSize.height, 275, 'a temporarily hidden host must not zero the stage');
+  assert.equal(stage.size().height, 275, 'a temporarily hidden host must not zero the stage');
+});
+
+test('fractional panel animation widths keep canvas pixel scale and stage pointer geometry stable', () => {
+  for (const pixelRatio of [1, 1.25]) {
+    const { observer, frames, hostRect, stage, calls, canvases } = canvasResizeHarness(pixelRatio);
+    // Consecutive layout samples from the same physical pixel extent do not
+    // require another backing-store allocation or ruler redraw.
+    for (const fraction of [0.1875, 0.4375]) {
+      hostRect.width = 320 + fraction;
+      hostRect.height = 352 + fraction;
+      observer.callback();
+      frames.shift()();
+      const { width, height } = stage.size();
+      assert.equal(width, 321, 'stage and hit canvas use integer logical pixels');
+      assert.equal(height, 353);
+      for (const canvas of canvases) {
+        const displayWidth = Number.parseFloat(canvas.style.width);
+        const displayHeight = Number.parseFloat(canvas.style.height);
+        assert.equal(displayWidth * pixelRatio, canvas.width, 'display and backing horizontal scale agree');
+        assert.equal(displayHeight * pixelRatio, canvas.height, 'display and backing vertical scale agree');
+        assert.ok(displayWidth >= hostRect.width && displayHeight >= hostRect.height, 'scene covers the host');
+      }
+    }
+    assert.equal(calls.resize, 1);
+    assert.equal(calls.draw, 1);
+    assert.equal(calls.rulers, 1);
+    assert.deepEqual([stage.x, stage.y, stage.scale], [37, -18, 1.4]);
+  }
 });
 
 function positionMenu(rect, viewport = {}, preferredHeight = 240) {
@@ -226,6 +281,20 @@ test('drawer reuses panels, isolates the background, and restores focus without 
   assert.equal(h.canvas.inert, false);
   assert.equal(h.document.activeElement, h.toggle);
   assert.equal(h.document.body.classList.contains('mobile-panels-open'), false);
+});
+
+test('drawer leaves Escape in object search to the input handler', () => {
+  const h = drawerHarness();
+  h.toggle.dispatch('click');
+  const event = {
+    key: 'Escape', target: { id: 'fieldSearch' }, prevented: false,
+    preventDefault() { this.prevented = true; },
+  };
+  h.document.dispatch('keydown', event);
+  assert.equal(event.prevented, false);
+  assert.equal(h.menu.inert, false);
+  h.key('Escape');
+  assert.equal(h.menu.inert, true, 'Escape outside the search retains drawer dismissal');
 });
 
 test('modal and canvas-placement focus survive drawer close, and breakpoint changes restore original nodes', () => {

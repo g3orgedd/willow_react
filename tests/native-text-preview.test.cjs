@@ -31,9 +31,60 @@ function load(fields = [field()]) {
   return { context, requests, refreshes, warnings };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('block layout changes invalidate the native cache while font measurement preserves the frame', async () => {
+  const target = field();
+  target.fldType = 'ComplexText';
+  target.block = { width: 2000, height: 2000, minFontSize: 4, justification: 0 };
+  target.geom.w = 2000; target.geom.h = 2000;
+  target._nativeTextGeometryDirty = true;
+  const { context, requests } = load([target]);
+  context.requestNativeTextPreview(target, 'Block Field\n1\n2\n3\n4\n5');
+  assert.equal(requests[0].request.block.height, 2000);
+  const key = context.getNativeTextCacheKey(target, 'AB');
+  for (const [name, value] of [['width', 1800], ['height', 1900], ['minFontSize', 5], ['justification', 2], ['hyphenation', 1]]) {
+    const previous = target.block[name]; target.block[name] = value;
+    assert.notEqual(context.getNativeTextCacheKey(target, 'AB'), key, name);
+    target.block[name] = previous;
+  }
+  // A block returns its printer-dot frame. Even odd CIFF dimensions must not
+  // be quantized into a different saved frame by an asynchronous font result.
+  const entry = {width: 240, height: 240, request: requests[0].request};
+  target.geom.w = 2001; target.geom.h = 1999;
+  assert.equal(context.syncNativeTextGeometry(target, entry), true);
+  assert.deepEqual(target.geom, {x:100,y:200,w:2001,h:1999});
+  assert.equal(target._nativeTextGeometryDirty, undefined);
+  requests[0].resolve({...entry, outlinePath:''});
+  await tick();
+});
 function resolve(request, width = 120, height = 48) {
   request.resolve({ width, height, dataUrl: 'data:image/png;base64,dGVzdA==' });
 }
+
+test('a failed native request schedules a canvas refresh so the ordinary fallback can paint', async () => {
+  const target = field();
+  const { context, requests, refreshes } = load([target]);
+  context.requestNativeTextPreview(target, 'AB');
+  requests[0].reject(new Error('Unavailable font service'));
+  await tick();
+  assert.equal(refreshes.length, 1);
+  assert.equal(context.requestNativeTextPreview(target, 'AB'), null);
+  assert.equal(requests.length, 1, 'the failure cooldown still avoids repeated requests');
+});
+
+test('all live fields remain ready when a label has more distinct values than the shared native cache', async () => {
+  const fields = Array.from({ length: 270 }, (_, index) => {
+    const target = field('Field' + index); target.data.defaultValue = 'Text' + index; return target;
+  });
+  const { context, requests } = load(fields);
+  for (const target of fields) context.requestNativeTextPreview(target, target.data.defaultValue);
+  requests.forEach(request => resolve(request));
+  await tick();
+  assert.equal(vm.runInContext('nativeTextPreviewCache.size', context), 256);
+  for (const target of fields) assert.ok(context.requestNativeTextPreview(target, target.data.defaultValue));
+  assert.equal(requests.length, fields.length, 'ready fields must not cycle through eviction and remeasurement forever');
+  assert.equal(vm.runInContext('nativeTextPreviewCache.size', context), 256);
+});
 
 test('native bitmap cache deduplicates identical content and remains independent of position and zoom', async () => {
   const target = field();

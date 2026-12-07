@@ -22,6 +22,48 @@ declare global {
   }
 
   interface Window {
+    glyphRust?: { call(method: string, args?: unknown): unknown };
+    createGlyphRust?: (bytes: Response | ArrayBuffer) => Promise<{ call(method: string, args?: unknown): unknown }>;
+    glyphVersions?: {
+      list(): Promise<import('../utils/templateVersions').TemplateVersion[]>;
+      get(id: string): Promise<import('../utils/templateVersions').TemplateVersion & { xml: string }>;
+      save(request: import('../utils/templateVersions').VersionRequest): Promise<import('../utils/templateVersions').TemplateVersion>;
+      rename(request: { id: string; label: string }): Promise<import('../utils/templateVersions').TemplateVersion>;
+      remove(id: string): Promise<void>;
+    };
+    captureTemplateTabForHistory?: (tabId: string) => { name: string; xml: string };
+    focusTemplateInspectionIssue?: (issue: import('../utils/templateInspection').InspectionIssue) => boolean;
+    glyphPrinter?: {
+      checkWebMonitor(request: { host: string }): Promise<{ url: string }>;
+      listJobs(request: { host: string; port: number }): Promise<{ jobs: { name: string; size: number | null }[] }>;
+      downloadJob(request: { host: string; port: number; name: string }): Promise<{ name: string; data: Uint8Array; text: string }>;
+      deleteJob(request: { host: string; port: number; name: string; confirmed: true }): Promise<{ name: string; deleted: true; jobs: { name: string; size: number | null }[] }>;
+      uploadJob(request: { host: string; port: number; name: string; data: Uint8Array; expectedSha256?: string }): Promise<
+          { conflict: true; name: string; sha256: string } | { conflict?: false; name: string; size: number; verified: true; normalized?: boolean }>;
+      readConfiguration(request: { host: string; port: number }): Promise<{ xml: string }>;
+      applyChanges(request: {
+        host: string; port: number;
+        changes: { path: string[]; type: string; value: string; previousValue: string }[];
+      }): Promise<{ xml?: string; applied: number }>;
+    };
+    prepareTemplateForPrinter?: (filename: string) => { name: string; data: Uint8Array };
+    getPrinterTemplateTabs?: () => { id: string; name: string; active: boolean; dirty: boolean; hasDocument: boolean }[];
+    prepareTemplateTabForPrinter?: (tabId: string) => { name: string; data: Uint8Array };
+    openXmlInNewTemplateTab?: (text: string, filename: string, options?: { notifyOnError?: boolean }) => unknown;
+    glyphStartup?: {
+      ready(state: { status: 'ready' | 'error'; language?: string; theme?: string }): void;
+    };
+    glyphWindowChrome?: {
+      minimize(): void;
+      toggleMaximized(): void;
+      close(): void;
+      onMaximizedChange(callback: (maximized: boolean) => void): () => void;
+    };
+    __GLYPH_UI_BOOT__?: { language: 'en' | 'ru'; leftPanelCollapsed: boolean; inspectorCollapsed: boolean };
+    __GLYPH_CIFF_BOOTSTRAP_PROMISE__?: Promise<void>;
+    applyUiTranslations?: (root?: Document, language?: string) => void;
+    translateUi?: (key: string, params?: Record<string, unknown>, language?: string) => string;
+    matchesPrimaryShortcut?: (event: KeyboardEvent, code: string, key: string) => boolean;
     glyphSystemTickCount?: () => number;
     CIFF_EDITOR_MODULE_FLAGS?: Record<string, boolean>;
     CIFF_EDITOR_MODULE_LIST?: readonly unknown[];

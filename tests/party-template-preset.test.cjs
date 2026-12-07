@@ -20,14 +20,15 @@ const {
 } = require('../scripts/inspect-clst.cjs');
 
 const NOW = new Date(2026, 9, 21, 12, 34, 56);
-const PLAIN_ORDER = ['C1', 'GTIN2', 'C3', 'PRODUCT_DATE', 'C2', 'SN'];
+const PLAIN_ORDER = ['C1', 'GTIN2', 'C2', 'PRODUCT_DATE', 'C3', 'SN'];
+const LEGACY_ORDER = ['C1', 'GTIN2', 'C3', 'PRODUCT_DATE', 'C2', 'SN'];
 const DEFAULTS = {
-  C1: '~101', GTIN: '0'.repeat(14), GTIN2: '0'.repeat(14), C3: '11', PRODUCT_DATE: '0'.repeat(6),
-  C2: '10', SN: '0'.repeat(10), C4: '21', BOX_COUNTER: '0'.repeat(5),
+  C1: '~101', GTIN: '0'.repeat(14), GTIN2: '0'.repeat(14), C2: '11', PRODUCT_DATE: '0'.repeat(6),
+  C3: '10', SN: '000000', C4: '21', BOX_COUNTER: '0'.repeat(5),
 };
-const USER_FIELDS = { GTIN2: 14, PRODUCT_DATE: 6, SN: 12, BOX_COUNTER: 5 };
+const USER_FIELDS = { GTIN2: 14, PRODUCT_DATE: 6, SN: null, BOX_COUNTER: 5 };
 
-function expectedOrder(withBoxCounter, gtinFieldName = 'GTIN2') {
+function expectedOrder(withBoxCounter, gtinFieldName = 'GTIN') {
   const order = PLAIN_ORDER.map(name => name === 'GTIN2' ? gtinFieldName : name);
   return withBoxCounter ? [...order, 'C4', 'BOX_COUNTER'] : order;
 }
@@ -82,6 +83,7 @@ for (const withBoxCounter of [false, true]) {
   test(`party preset ${variant} uses its own ordered recipe and operator fields`, () => {
     const { result } = createBatch(withBoxCounter, draft => { draft.partyCode.gtinFieldName = gtinFieldName; });
     const dm = matrix(result.fields);
+    assert.equal(result.draft.dataMatrix.snValue, '000000');
     assert.deepEqual(segmentNames(dm), order);
     assert.deepEqual(Array.from(dm.barcode.dataMatrix.segments, segment => segment.index), order.map((_, index) => index));
     assert.equal(result.fields.length, order.length + 1);
@@ -96,15 +98,16 @@ for (const withBoxCounter of [false, true]) {
       assert.equal(field.text.pitch, 10, name);
       assert.equal(field.text.xMag, 100, name);
       assert.equal(field.data.defaultValue, DEFAULTS[name], name);
-      if (userFields[name]) {
+      if (Object.hasOwn(userFields, name)) {
         assert.equal(field.data.textEntryMode, 'user', name);
         assert.equal(field.data.userEnterData, DEFAULTS[name], name);
         assert.equal(field.data.maxChars, userFields[name], name);
-        assert.equal(field.data.fixedLen, true, name);
+        assert.equal(field.data.fixedLen, userFields[name] != null, name);
       } else {
         assert.equal(field.data.textEntryMode, 'fixed', name);
         assert.equal(field.data.fixedLen, false, name);
       }
+      if (name === 'C2' || name === 'C3') assert.equal(field.data.maxChars, 2, name);
     }
     assert.equal(result.fields.some(field => field.name === 'BOX_COUNTER'), withBoxCounter);
   });
@@ -131,40 +134,76 @@ for (const withBoxCounter of [false, true]) {
       assert.equal(field.querySelector(':scope > FldType').textContent, 'FixedText', name);
       const object = field.querySelector(':scope > Data > Object');
       assert.equal(object.getAttribute('Static'), '0', name);
-      assert.equal(object.querySelector(':scope > MaxNoOfChars').textContent, String(maxChars), name);
+      if (maxChars == null) assert.equal(object.querySelector(':scope > MaxNoOfChars'), null, name);
+      else assert.equal(object.querySelector(':scope > MaxNoOfChars').textContent, String(maxChars), name);
       assert.equal(object.querySelector(':scope > Default').textContent, DEFAULTS[name], name);
       assert.equal(object.querySelector(':scope > VarText > UserEnterData').textContent, DEFAULTS[name], name);
-      assert.ok(object.querySelector(':scope > FixedLen'), name);
+      assert.equal(!!object.querySelector(':scope > FixedLen'), maxChars != null, name);
     }
 
-    // Ten entered characters and a 12-character fixed-length slot are distinct:
-    // native save pads CalculatedData while keeping operator input unchanged.
-    assert.equal(saved.fields.get('SN').querySelector(':scope > CalcData').textContent, '0'.repeat(10) + '  ');
-    const expectedPayload = order.map(name => name === 'SN' ? DEFAULTS.SN + '  ' : DEFAULTS[name]).join('');
+    for (const name of ['C2', 'C3']) {
+      const object = saved.fields.get(name).querySelector(':scope > Data > Object');
+      assert.equal(object.querySelector(':scope > DataType').textContent, '0', name);
+      assert.notEqual(object.getAttribute('Static'), '0', name);
+      assert.equal(object.querySelector(':scope > MaxNoOfChars').textContent, '2', name);
+      assert.equal(object.querySelector(':scope > VarText'), null, name);
+      assert.equal(object.querySelector(':scope > FixedLen'), null, name);
+      assert.equal(object.querySelector(':scope > Default').textContent, DEFAULTS[name], name);
+    }
+    assert.equal(saved.fields.get('SN').querySelector(':scope > CalcData').textContent, DEFAULTS.SN);
+    const expectedPayload = order.map(name => DEFAULTS[name]).join('');
     assert.equal(xmlDm.querySelector(':scope > CalcData').textContent, expectedPayload);
-    assert.equal(objects[5].querySelector(':scope > Default').textContent, DEFAULTS.SN + '  ');
+    assert.equal(objects[5].querySelector(':scope > Default').textContent, DEFAULTS.SN);
     assertValidClSt(saved.xml);
 
     const savedAgain = saved.runtime.save(NOW, { clstOptions: { mask: 1 } });
     assert.equal(savedAgain.prepared.validation.ok, true, JSON.stringify(savedAgain.prepared.validation));
     const reopened = readSaved(savedAgain.bytes);
     assert.deepEqual(segmentNames(matrix(reopened.runtime.state.fields)), order);
-    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.maxChars, 12);
+    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.maxChars, null);
+    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.fixedLen, false);
     assert.equal(reopened.runtime.state.fieldByName.get('PRODUCT_DATE').data.textEntryMode, 'user');
     assertValidClSt(reopened.xml);
   });
 }
 }
 
-test('party GTIN choice defaults to GTIN2 for existing drafts and normalizes unsupported names', () => {
+test('party GTIN choice defaults to GTIN and normalizes unsupported names', () => {
   const api = loadProductionGenerator();
-  assert.equal(api.createDefaultTemplatePresetDraft().partyCode.gtinFieldName, 'GTIN2');
+  assert.equal(api.createDefaultTemplatePresetDraft().partyCode.gtinFieldName, 'GTIN');
   for (const gtinFieldName of [undefined, null, '', 'OTHER', 'gtin']) {
     const { result } = createBatch(false, draft => { draft.partyCode.gtinFieldName = gtinFieldName; });
-    assert.equal(result.draft.partyCode.gtinFieldName, 'GTIN2');
-    assert.deepEqual(segmentNames(matrix(result.fields)), PLAIN_ORDER);
+    assert.equal(result.draft.partyCode.gtinFieldName, 'GTIN');
+    assert.deepEqual(segmentNames(matrix(result.fields)), expectedOrder(false));
   }
 });
+
+for (const withBoxCounter of [false, true]) {
+  test(`party SN longer than twelve characters stays unlimited through XML save/reopen (${withBoxCounter ? 'box' : 'plain'})`, () => {
+    const { api, result } = createBatch(withBoxCounter);
+    const value = '12345678901234567890';
+    const serial = result.fields.find(field => field.name === 'SN');
+    serial.data.defaultValue = value;
+    serial.data.userEnterData = value;
+    serial.calcData = value;
+    const saved = readSaved(serializeGeneratedPreset(api, result));
+    const source = saved.fields.get('SN').querySelector(':scope > Data > Object');
+    assert.equal(source.querySelector(':scope > MaxNoOfChars'), null);
+    assert.equal(source.querySelector(':scope > FixedLen'), null);
+    assert.equal(source.querySelector(':scope > Default').textContent, value);
+    assert.equal(source.querySelector(':scope > VarText > UserEnterData').textContent, value);
+    assert.equal(saved.runtime.state.fieldByName.get('SN').data.maxChars, null);
+    assert.equal(saved.runtime.state.fieldByName.get('SN').calcData, value);
+    assert.ok(matrix(saved.runtime.state.fields).calcData.includes(value));
+    assertValidClSt(saved.xml);
+    const savedAgain = saved.runtime.save(NOW, { clstOptions: { mask: 1 } });
+    assert.equal(savedAgain.prepared.validation.ok, true);
+    const reopened = readSaved(savedAgain.bytes);
+    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.userEnterData, value);
+    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.maxChars, null);
+    assert.equal(reopened.runtime.state.fieldByName.get('SN').data.fixedLen, false);
+  });
+}
 
 test('printing the party PRODUCT_DATE reuses its source field instead of adding a second date', () => {
   const { api, result } = createBatch(true, draft => { draft.fields.productDate.enabled = true; });
@@ -198,8 +237,8 @@ test('party normalization cannot leak its recipe into the existing marking prese
 });
 
 for (const [file, expectedHash, barcodeName, order] of [
-  ['Party.ciff', '750E00AFD3269D602EA9A7F2AB40053C92AA594A960868DD712CFFF8E96E5828', 'C4', [...PLAIN_ORDER, 'C5', 'BOX_COUNTER']],
-  ['Party1.ciff', 'D9A97615A4833A380EEC733581AE484D6AE70E6C6957CD9AA3380489D121EEC5', 'Field00', PLAIN_ORDER],
+  ['Party.ciff', '750E00AFD3269D602EA9A7F2AB40053C92AA594A960868DD712CFFF8E96E5828', 'C4', [...LEGACY_ORDER, 'C5', 'BOX_COUNTER']],
+  ['Party1.ciff', 'D9A97615A4833A380EEC733581AE484D6AE70E6C6957CD9AA3380489D121EEC5', 'Field00', LEGACY_ORDER],
 ]) {
   test(`existing ${file} keeps its original names and composition on import/save`, () => {
     const bytes = fs.readFileSync(path.join(__dirname, 'fixtures', 'party', file));

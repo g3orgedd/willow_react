@@ -12,7 +12,12 @@ import { RightPanel } from './RightPanel';
 import { SaveTemplateModal } from './SaveTemplateModal';
 import { TopBar } from './TopBar';
 import { TextFieldModal } from './TextFieldModal';
+import { ImageModal } from './ImageModal';
+import { TextBlockModal } from './TextBlockModal';
 import { TemplateTabMenu } from './TemplateTabMenu';
+import { PrinterConfigModal } from './PrinterConfigModal';
+import { ObjectSets } from './ObjectSets';
+import { TemplateTestData } from './TemplateTestData';
 
 export function AppLayout() {
   return (
@@ -30,10 +35,15 @@ export function AppLayout() {
       <DataMatrixModal />
       <SaveTemplateModal />
       <TextFieldModal />
+      <ImageModal />
+      <TextBlockModal />
       <CloseTabModal />
       <ConfirmationModal />
       <NotificationModal />
       <DocumentationModal />
+      <PrinterConfigModal />
+      <ObjectSets />
+      <TemplateTestData />
     </>
   );
 }

@@ -1,0 +1,226 @@
+.printerConfigModal { z-index: 100; padding: 16px; }
+.modal__card.printerConfig {
+  width: min(880px, calc(100vw - 32px)); height: min(860px, calc(100dvh - 32px));
+  max-width: none; max-height: none; padding: 0; gap: 0;
+  display: flex; flex-direction: column; overflow: clip;
+}
+.printerConfig .input, .printerConfig .select, .printerConfig .textarea { display: block; }
+.printerConfig .textarea { max-height: 220px; resize: vertical; }
+.printerConfig .textarea[rows="1"] { resize: none; }
+.printerConfig__header { flex-wrap: wrap; gap: 8px 12px; padding: 20px 20px 8px; }
+.printerConfig__header > div:first-child { flex: 1; }
+.printerConfig__header h2 { margin: 0; }
+.printerConfig__message { flex: 0 0 auto; margin: 0; padding: 16px 20px; color: var(--md-sys-color-on-surface-variant); font-size: .875rem; }
+.printerConfig__snapshot { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 4px 8px; }
+.printerConfig__snapshot > .btn { flex-shrink: 0; white-space: nowrap; }
+.printerConfig__fileMenu { position: relative; flex: 0 0 auto; }
+.printerConfig__fileMenu > summary { list-style: none; cursor: pointer; }
+.printerConfig__fileMenu > summary::-webkit-details-marker { display: none; }
+.printerConfig .printerConfig__fileMenu > summary[aria-disabled="true"] { cursor: not-allowed; }
+.printerConfig__fileMenu > .inspectorPopover { position: fixed; inset: auto; margin: 0; border: 0; color: var(--md-sys-color-on-surface); width: max-content; max-width: min(360px, calc(100vw - 24px)); }
+.printerConfig__fileMenu > .inspectorPopover:not(:popover-open) { display: none; }
+.printerConfig__fileMenu .inspectorMenuItem { justify-content: flex-start; gap: 12px; }
+.printerConfig__fileMenu .inspectorMenuItem:focus-visible:not([data-pointer-focus]) { background: var(--md-sys-color-surface-container-highest); }
+.printerConfig__fileMenu > summary:focus-visible:not([data-pointer-focus]),
+.printerConfig .printerConfig__changesFilter:focus-visible:not([data-pointer-focus]) { box-shadow: 0 0 0 2px var(--md-sys-color-primary); }
+.printerConfig__workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, 1fr) 4px minmax(190px, var(--printerConfig-editor-width, 320px)); }
+.printerConfig__separator { position: relative; cursor: col-resize; touch-action: none; }
+.printerConfig__separator::after { content: ""; position: absolute; width: 1px; inset-block: 0; left: 1px; background: transparent; }
+.printerConfig__separator:hover::after, .printerConfig__separator:focus-visible:where(:not([data-no-focus-ring]))::after { width: 3px; left: 0; background: var(--md-sys-color-primary); }
+.printerConfig__parameters { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 12px 8px 8px; }
+.printerConfig__filters { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 0 4px 10px; }
+.printerConfig__searchField { position: relative; flex: 1 1 240px; min-width: 0; }
+.printerConfig__list { flex: 1; min-height: 0; overflow: auto; }
+.printerConfig__tree { --printer-value-width: clamp(120px, 28%, 220px); }
+.printerConfig__listHeading, .printerConfig__treeRow { display: grid; grid-template-columns: minmax(0, 1fr) var(--printer-value-width); gap: 8px; align-items: center; padding-inline: 10px; }
+.printerConfig__listHeading { position: sticky; top: 0; z-index: 1; min-height: 28px; background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface-variant); font-size: .75rem; }
+.printerConfig__listHeading > :last-child { text-align: end; }
+.printerConfig__treeRow { position: relative; min-height: 38px; margin-bottom: 2px; padding-block: 7px; border-radius: var(--app-radius-s); cursor: pointer; font-size: .875rem; line-height: 1.4; }
+.printerConfig__treeRow:hover { background: var(--md-sys-color-surface-container-highest); }
+.printerConfig__treeRow.is-selected { background: var(--app-state-selected); }
+.printerConfig__treeRow.is-selected::before { content: ""; position: absolute; left: 0; width: 2px; inset-block: 8px; background: var(--md-sys-color-primary); }
+.printerConfig__groupRow { font-weight: 600; }
+.printerConfig__treeName { display: flex; min-width: 0; align-items: center; gap: 6px; }
+.printerConfig__chevron { width: 16px; height: 16px; flex: 0 0 16px; transition: transform 160ms ease; }
+.printerConfig__chevron.is-expanded { transform: rotate(90deg); }
+.printerConfig__rowName, .printerConfig__rowValue { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.printerConfig__rowValue { text-align: end; }
+.printerConfig__changed { color: var(--md-sys-color-primary); margin-right: 5px; font-size: .625rem; }
+.printerConfig__editor { min-width: 0; min-height: 0; overflow: auto; padding: 18px 16px; }
+.printerConfig__editor h3 { margin: 0 0 6px; font-size: 1rem; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.printerConfig__path { display: block; color: var(--md-sys-color-on-surface-variant); font: inherit; font-size: .75rem; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
+.printerConfig__parameterState { display: block; margin-top: 10px; color: var(--md-sys-color-on-surface-variant); font-size: .8125rem; }
+.printerConfig__parameterState.is-modified { color: var(--md-sys-color-primary); }
+.printerConfig__parameterState.is-invalid { color: var(--md-sys-color-error); }
+.printerConfig__sourceValues { display: grid; gap: 7px; margin: 16px 0; font-size: .875rem; line-height: 1.5; }
+.printerConfig__sourceValues > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+.printerConfig__sourceValues dt { flex: 1; min-width: 0; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__sourceValues dd { max-width: 45%; min-width: 0; margin: 0; text-align: end; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.printerConfig__editor > label { display: block; margin: 0 0 6px; }
+.printerConfig__editor > p { margin: 6px 0; font-size: .75rem; line-height: 1.6; }
+.printerConfig__editor > .printerConfig__constraints { display: block; }
+.printerConfig__parameterActions { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 14px; }
+.printerConfig__technical { margin-top: 18px; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.printerConfig__technical > summary { padding: 14px 0; cursor: pointer; font-size: .875rem; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__metadata { display: grid; gap: 8px; margin: 0 0 12px; font-size: .8125rem; line-height: 1.5; }
+.printerConfig__metadata > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; }
+.printerConfig__metadata dt { color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.printerConfig__metadata dd { min-width: 0; margin: 0; overflow-wrap: anywhere; user-select: text; }
+.printerConfig__muted { color: var(--md-sys-color-on-surface-variant); font-size: .75rem; line-height: 1.5; }
+.printerConfig__fieldError { color: var(--md-sys-color-error); font-size: .8125rem; line-height: 1.5; }
+.printerConfig > .printerConfig__fieldError { padding-inline: 20px; margin: 0 0 10px; }
+.printerConfig__empty { flex: 1; display: grid; place-items: center; min-height: 0; padding: 24px; overflow: auto; text-align: center; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__emptyResults { padding: 12px 8px; font-size: .875rem; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__footerDock { position: relative; flex: 0 0 auto; border-block-start: var(--app-modal-divider); }
+.printerConfig__footer { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; gap: 8px 16px; }
+.printerConfig__footerState { flex: 1; min-width: 0; }
+.printerConfig__footerSummary { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 6px 10px; min-width: 0; font-size: .875rem; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__footerSummary > .printerConfig__icon { grid-row: 1 / 3; align-self: center; }
+.printerConfig__footerSummaryValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; font-weight: 400; color: var(--md-sys-color-on-surface); }
+.printerConfig__changeState { display: flex; align-items: baseline; gap: 10px; }
+.printerConfig__changeSummary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.printerConfig__otherChanges { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.printerConfig__footerActions { display: flex; flex: 0 0 auto; gap: 8px; margin: 0; }
+.printerConfig__footerActions .btn { white-space: nowrap; }
+.printerConfig__status { margin-top: 3px; max-height: 3em; overflow: auto; font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__review { position: absolute; z-index: 4; inset-inline: 10px; bottom: calc(100% + 8px); max-height: min(250px, 45dvh); overflow: auto; padding: 12px; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--app-radius-sm); background: var(--md-sys-color-surface-container-high); box-shadow: var(--app-shadow-2); }
+.printerConfig__restoreSource { margin: 0 0 8px; font-size: .8125rem; overflow-wrap: anywhere; }
+.printerConfig__review table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .8125rem; }
+.printerConfig__review th, .printerConfig__review td { padding: 8px; border-bottom: 1px solid var(--md-sys-color-outline-variant); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.printerConfig__review pre, .printerConfig__review code { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.printerConfig__replace { gap: 12px; }
+.printerConfig__replace p { margin: 0; line-height: 1.5; }
+.printerConfig__replace.appDialogControls .modal__actions > .btn--danger { max-width: 100%; white-space: normal; padding-block: 8px; }
+.printerConfig__settingsError { display: grid; gap: 8px; min-width: 0; }
+.printerConfig__settingsError > p { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.printerConfig > .printerConfig__settingsError { flex: 0 0 auto; max-height: min(160px, 30dvh); overflow: auto; margin: 0 24px 12px; }
+.printerConfig__empty .printerConfig__settingsError { width: min(100%, 640px); }
+.printerConfig__empty .printerConfig__errorDetails > summary { justify-content: center; }
+.printerConfig__errorDetails { min-width: 0; font-size: 1rem; text-align: start; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__errorDetails pre { margin: 8px 0 0; max-height: 120px; overflow: auto; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.printerConfig :is(.printerConfig__treeRow, .printerConfig__separator, .printerConfig__technical > summary):focus-visible:where(:not([data-no-focus-ring])) { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+.printerConfig :is(.printerConfig__list, .printerConfig__editor, .printerConfig__review) { scrollbar-color: var(--md-sys-color-outline-variant) transparent; }
+@media (max-width: 800px) {
+  .printerConfig__editor { padding: 18px 12px; }
+  .printerConfig__footer { flex-wrap: wrap; }
+}
+@media (max-height: 560px) {
+  .printerConfig__header { padding-top: 12px; }
+  .printerConfig__footer { padding-block: 8px; }
+}
+
+
+@media (max-width: 720px) {
+  .modal__card.printerConfig { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+  .printerConfigModal { padding: 8px; }
+  .printerConfig__workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .printerConfig__separator { display: none; }
+  .printerConfig__editor { border-top: 1px solid var(--md-sys-color-outline-variant); }
+  .printerConfig__footerState { flex-basis: 100%; }
+  .printerConfig__footerActions { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
+  .printerConfig__snapshot { flex-wrap: wrap; }
+}
+@media (max-width: 440px) {
+  .printerConfig__header, .printerConfig__footer { padding-inline: 12px; }
+  .printerConfig__filters { gap: 6px; }
+  .printerConfig__searchField { flex-basis: 120px; }
+  .printerConfig__footerActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .printerConfig__footerActions .btn { white-space: normal; padding-inline: 8px; line-height: 1.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .printerConfig__chevron { transition: none; }
+}
+@media (max-height: 560px) and (min-width: 600px) {
+  .printerConfig__footer { flex-wrap: nowrap; }
+  .printerConfig__footerState { flex-basis: auto; }
+}
+
+/* Printer layout reuses fieldFilter, SearchField and the common modal controls. */
+.printerConfig__header { flex-wrap: nowrap; align-items: center; gap: 8px; padding: 24px 24px 12px; }
+.printerConfig__identity { min-width: 0; }
+.printerConfig__endpointSummary { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; max-width: 55%; min-width: 0; }
+.printerConfig .btn.printerConfig__endpointEdit,
+.printerConfig .printerConfig__actions .btn.btn--text { flex: 0 0 40px; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; }
+.printerConfig__endpointEdit > .printerConfig__icon { width: 13px; height: 13px; flex: 0 0 13px; color: var(--md-sys-color-on-surface-variant); }
+.printerConfig__navigation { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 8px; padding: 4px 24px 18px; }
+.printerConfig__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-inline-start: auto; }
+.printerConfig .printerConfig__actions .btn.btn--text { color: var(--md-sys-color-on-surface); }
+.printerConfig .printerConfig__actions .btn.btn--text:is(:disabled, [aria-disabled="true"]) { background: transparent; color: color-mix(in srgb, var(--md-sys-color-on-surface) 55%, var(--md-sys-color-surface-container-high)); }
+.printerConfig__refresh.is-loading .printerConfig__icon { animation: printerConfigRefreshSpin 800ms linear infinite; }
+@keyframes printerConfigRefreshSpin { to { transform: rotate(360deg); } }
+.printerConfig .printerConfig__views { --sn-segments: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1 1 0; gap: var(--sn-gap); padding: var(--sn-inset); }
+.printerConfig .printerButton { overflow: clip; }
+.printerButton__content { display: inline-flex; align-items: center; justify-content: center; gap: inherit; white-space: inherit; }
+.printerConfig__filters { margin: 0 24px 16px; padding: 0; }
+.printerConfig__filters, .printerJobs__toolbar { --app-field-height: 40px; }
+.printerConfig :is(.printerConfig__filters, .printerJobs__toolbar) > .btn { height: var(--app-field-height); }
+@media (max-width: 960px), (pointer: coarse) {
+  .printerConfig__filters, .printerJobs__toolbar { --app-field-height: 44px; }
+}
+.printerConfig .btn.printerConfig__changesFilter { flex: 0 0 auto; margin-inline-start: auto; padding: 0 12px; gap: 8px; border-radius: var(--app-field-radius); border-color: var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); white-space: nowrap; font-size: .875rem; transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
+.printerConfig .btn.printerConfig__changesFilter:hover { background: var(--md-sys-color-surface-container-highest); }
+.printerConfig .btn.printerConfig__changesFilter[aria-pressed="true"] { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+.printerConfig .btn.printerConfig__changesFilter[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--md-sys-color-primary-container) 88%, var(--md-sys-color-on-primary-container) 12%); }
+.printerConfig__filterIcon { position: relative; width: 18px; height: 18px; flex: 0 0 18px; }
+.printerConfig__filterIcon::before, .printerConfig__filterIcon::after { content: ""; position: absolute; inset: 0; background: currentColor; mask: url('/resourses/Icons/printer/filter_list_24dp.svg') center / contain no-repeat; transition: opacity 160ms ease; }
+.printerConfig__filterIcon::after { mask-image: url('/resourses/Icons/check_24dp.svg'); opacity: 0; }
+.printerConfig__changesFilter[aria-pressed="true"] .printerConfig__filterIcon::before { opacity: 0; }
+.printerConfig__changesFilter[aria-pressed="true"] .printerConfig__filterIcon::after { opacity: 1; }
+@media (max-width: 600px) {
+  .printerConfig__filters .printerConfig__searchField { flex-basis: 100%; }
+  .printerConfig__filters { gap: 8px 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .printerConfig .btn.printerConfig__changesFilter, .printerConfig__filterIcon::before, .printerConfig__filterIcon::after { transition: none; }
+  .printerConfig__refresh.is-loading .printerConfig__icon { animation: none; }
+}
+.printerConfig__workspace { margin: 0 24px 18px; }
+.printerConfig__parameters { padding: 8px; border-radius: var(--app-radius-s); background: var(--md-sys-color-surface); }
+.printerConfig__listHeading { background: var(--md-sys-color-surface); }
+.printerConfig__editor { padding: 8px 0 8px 20px; }
+.printerConfig__valueControl { display: grid; grid-template-columns: minmax(0, 1fr) var(--app-field-height); align-items: start; gap: 8px; }
+.printerConfig__valueControl > * { min-width: 0; }
+.printerConfig .btn.printerConfig__revert { width: var(--app-field-height); min-width: var(--app-field-height); height: var(--app-field-height); min-height: var(--app-field-height); padding: 0; }
+.printerConfig__valueMeta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-top: 8px; font-size: .8125rem; }
+.printerConfig__valueMeta > p, .printerConfig__valueMeta > span { margin: 0; font-size: inherit; line-height: 1.5; }
+.printerConfig__footer { padding: 16px 24px; }
+.printerConfig__footerDock { margin-inline: 24px; }
+.printerConfig__footerDock .printerConfig__footer { padding-inline: 0; }
+@media (max-width: 720px) {
+  .printerConfig .printerConfig__header { display: grid; grid-template-columns: minmax(0, 1fr) 40px; padding: 20px 16px 10px; }
+  .printerConfig__header > .modal__close { grid-column: 2; grid-row: 1; }
+  .printerConfig__endpointSummary { grid-column: 1 / -1; grid-row: 2; max-width: 100%; }
+  .printerConfig__navigation { padding: 4px 16px 14px; gap: 8px; }
+  .printerConfig__filters { margin-inline: 16px; }
+  .printerConfig > .printerConfig__settingsError { margin-inline: 16px; }
+  .printerConfig__workspace { margin-inline: 16px; }
+  .printerConfig__footerDock { margin-inline: 16px; }
+  .printerConfig__editor { padding: 14px 4px; margin-top: 12px; }
+}
+@media (max-width: 440px) {
+  .printerConfig__navigation { padding-inline: 12px; }
+  .printerConfig .printerConfig__views .fieldFilter__button { padding-inline: 6px; font-size: .8125rem; }
+  .printerConfig__views .fieldFilter__count { min-width: 14px; padding-inline: 3px; }
+}
+@media (max-height: 560px) {
+  .printerConfig__header { padding-top: 12px; }
+  .printerConfig__navigation { padding-bottom: 8px; }
+  .printerConfig__filters { margin-bottom: 8px; }
+}
+
+.printerConfig .printerConfig__header { align-items: center; }
+@media (max-width: 600px) {
+  .printerConfig__navigation { flex-wrap: wrap; }
+  .printerConfig .printerConfig__views { flex-basis: 100%; }
+}
+@media (max-height: 560px) {
+  .printerConfig .printerConfig__header { padding: 12px 16px 4px; }
+  .printerConfig__navigation { padding: 0 16px 8px; }
+  .printerConfig__footer { padding-block: 8px; }
+}
+@media (max-height: 560px) and (min-width: 600px) {
+  .printerConfig__footerDock .printerConfig__footer { flex-wrap: nowrap; }
+  .printerConfig__footerState { flex-basis: auto; }
+  .printerConfig__footerActions { flex: 0 1 auto; flex-wrap: nowrap; }
+  .printerConfig__footerActions > .btn { font-size: .875rem; }
+}

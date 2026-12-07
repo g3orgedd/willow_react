@@ -457,8 +457,25 @@ test('download failure is caught and shown through the notification modal', () =
     line2: '<ImageDesign Version="23"></ImageDesign>',
   });
   context.alert = () => { throw new Error('alert must not be used'); };
+  const repaints = [];
+  context.renderAll = () => repaints.push(context.state.fields);
 
   assert.equal(api.downloadCiff('broken.ciff'), false);
+  assert.equal(repaints.length, 1);
+  assert.equal(repaints[0], context.state.fields);
   assert.equal(notifications.length, 1);
   assert.match(notifications[0].message, /Header not found/);
+});
+
+test('download refreshes the editor from committed field instances', () => {
+  const { api, context, notifications } = loadSaveApi();
+  const previous = context.state.fields;
+  const repaints = [];
+  context.renderAll = () => repaints.push(context.state.fields);
+
+  assert.equal(api.downloadCiff('selection.ciff', new Date(2026, 11, 1, 16, 49)), true);
+  assert.notEqual(context.state.fields, previous);
+  assert.equal(repaints.length, 1);
+  assert.equal(repaints[0], context.state.fields);
+  assert.equal(notifications.length, 0);
 });

@@ -1,0 +1,62 @@
+// Frozen verbatim expressions/functions from 2.4.14 before migration.
+// Source SHA256: {"TemplateInspection":"cf341b3a5299c326130483d20ffa94874ac21308dadbe5ffd9fa89cd4d4ac2af","PrinterConfigModal":"7b102f67799f0e79b8196bcfd9a166f12fa503da9e5351dfb396f0b6ff52726b","PrinterJobsPanel":"7395634906ffa5030f87279b5e3eadea15b78583f71568c62c7ec772fc3d3402"}
+const fieldBounds=field=>({x:field.x,y:field.y,width:field.orientation===90||field.orientation===270?field.height:field.width,height:field.orientation===90||field.orientation===270?field.width:field.height});
+function fieldTransform(field) {
+    const bounds = fieldBounds(field);
+    const x = field.orientation === 90 || field.orientation === 180 ? bounds.width : 0;
+    const y = field.orientation === 180 || field.orientation === 270 ? bounds.height : 0;
+    return `translate(${field.x + x} ${field.y + y}) rotate(${field.orientation})`;
+}
+function printedViewBox(fields, width, height) {
+    let left = width, top = height, right = 0, bottom = 0;
+    for (const field of fields) {
+        const bounds = fieldBounds(field);
+        const x1 = Math.max(0, bounds.x), x2 = Math.min(width, bounds.x + bounds.width);
+        const y1 = Math.max(0, bounds.y), y2 = Math.min(height, bounds.y + bounds.height);
+        if (x1 >= x2 || y1 >= y2)
+            continue;
+        left = Math.min(left, x1);
+        top = Math.min(top, y1);
+        right = Math.max(right, x2);
+        bottom = Math.max(bottom, y2);
+    }
+    if (left >= right || top >= bottom)
+        return null;
+    const padding = Math.max(1, Math.max(right - left, bottom - top) * .08);
+    const x = Math.max(0, left - padding), y = Math.max(0, top - padding);
+    return { x, y, width: Math.min(width, right + padding) - x, height: Math.min(height, bottom + padding) - y };
+}
+function fontGeometry(field, font, request) {
+    const quarter = field.orientation === 90 || field.orientation === 270;
+    const width = font.width * 100 / (quarter ? request.yRes : request.xRes), height = font.height * 100 / (quarter ? request.xRes : request.yRes);
+    const dot = (coordinate, resolution) => { const scaled = Math.fround(Math.fround(coordinate * 100) * Math.fround(resolution / 10000)); return Math.trunc(Math.fround(scaled + (scaled < 0 ? -.5 : .5))); };
+    const dx = dot(field.x, request.xRes) * 100 / request.xRes - field.x, dy = dot(field.y, request.yRes) * 100 / request.yRes - field.y;
+    const offset = field.orientation === 90 ? { x: dy, y: field.height - height - dx } : field.orientation === 180 ? { x: field.width - width - dx, y: field.height - height - dy } : field.orientation === 270 ? { x: field.width - width - dy, y: dx } : { x: dx, y: dy };
+    return { width, height, scaleX: width / font.width, scaleY: height / font.height, ...offset };
+}
+function matrix(field, result) {
+    const quiet = Math.max(0, field.quiet), rows = result.length, cols = result[0]?.length ?? rows;
+    const unit = Math.min(field.width / (cols + quiet * 2), field.height / (rows + quiet * 2));
+    const path = result.flatMap((row, y) => row.flatMap((black, x) => black ? [`M${x + quiet},${y + quiet}h1v1h-1z`] : [])).join('');
+    return { unit, path };
+}
+function configStatus(state){const {busy,notice,invalid,xmlPrimary,bridge,liveCurrent,live}=state;const error=state.error?{scope:state.errorScope}:undefined,changes={length:state.changes},t=new Proxy({},{get:(_,key)=>key});
+  const errorLabel = error?.scope === 'jobs' ? t.jobsReadError : error?.scope === 'apply' ? t.applyError : error?.scope === 'read' ? t.readError : error?.scope === 'restore' ? t.restoreError : t.xmlError;
+  const busyStatus = busy === 'apply' ? t.applying : busy === 'restore' ? t.restoring : busy === 'import' ? t.importing : busy === 'read' ? t.reading : '';
+  const noticeStatus = !busy && !error && notice && !['loaded', 'xmlLoaded'].includes(notice) ? t[notice] : '';
+  const disabledReason = busy ? busyStatus : invalid ? t.fixErrors
+    : xmlPrimary ? '' : !bridge ? t.desktop : !liveCurrent ? (live ? t.stale : t.readFirst) : !changes.length ? t.noChanges : t.notSent;
+
+return{errorLabel,busyStatus,noticeStatus,disabledReason};}
+function jobsStatus(state){const {busy,valid,conflict,archive,previewKey,previewError,error,refreshFailed,batch}=state;const deleteNames={length:state.deleteCount},preview=state.currentKey===undefined?undefined:{key:state.currentKey,xml:state.xml};
+const disabled=busy || !valid || Boolean(conflict) || deleteNames.length > 0 || Boolean(archive);
+  const previewReady = preview?.key === previewKey && Boolean(preview.xml);
+  const batchPending = Boolean(batch && !batch.stopped && batch.completed < batch.total);
+  const visiblePreviewError = preview?.key === previewKey ? previewError : '';
+  const showPreviewNotice = Boolean(error || refreshFailed);
+  const centerPreviewNotice = showPreviewNotice && !previewReady && !visiblePreviewError;
+
+return{disabled,previewReady,batchPending,visiblePreviewError,showPreviewNotice,centerPreviewNotice};}
+module.exports={fieldTransform,printedViewBox,fontGeometry,matrix,configStatus,jobsStatus,operationFunctions:{"readConfiguration":"async function readConfiguration(confirmed = false) {\n    if (!bridge || operation.current || !endpointValid)\n        return;\n    if (printerChanges.length && !confirmed) {\n        replaceOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;\n        setReplaceAction({ kind: 'read' });\n        return;\n    }\n    setReplaceAction(undefined);\n    operation.current = true;\n    setBusy('read');\n    setError(undefined);\n    setNotice('');\n    try {\n        const host = endpoint.host.trim(), port = Number(endpoint.port);\n        const result = await bridge.readConfiguration({ host, port });\n        installLive(result.xml);\n        setPrinterDrafts({});\n        setSourceKind('printer');\n        setReview(false);\n        setRestoreSource('');\n        try {\n            localStorage.setItem(ADDRESS_KEY, JSON.stringify({ host, port }));\n        }\n        catch { /* Optional preference. */ }\n        setNotice('loaded');\n        if (bridge.listJobs) {\n            try {\n                const result = await bridge.listJobs({ host, port });\n                updateJobs(result.jobs);\n                report('list', 'success');\n            }\n            catch (reason) {\n                report('list', 'error', reason instanceof Error ? reason.message : String(reason));\n                setError({ scope: 'jobs', message: reason instanceof Error ? reason.message : String(reason) });\n            }\n        }\n        report('read', 'success');\n    }\n    catch (reason) {\n        report('read', 'error', reason instanceof Error ? reason.message : String(reason));\n        setLiveTrusted(false);\n        setError({ scope: 'read', message: reason instanceof Error ? reason.message : String(reason) });\n    }\n    finally {\n        operation.current = false;\n        setBusy(null);\n    }\n}\n","importXml":"async function importXml(file, descriptions = false, confirmed = false) {\n    if (!file || operation.current)\n        return;\n    if (!descriptions && backupChanges.length && !confirmed) {\n        replaceOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;\n        setReplaceAction({ kind: 'import', file });\n        return;\n    }\n    setReplaceAction(undefined);\n    operation.current = true;\n    setBusy('import');\n    setError(undefined);\n    setNotice('');\n    try {\n        const xml = await readPrinterXmlFile(file);\n        if (descriptions) {\n            setLanguage(parsePrinterLanguage(xml));\n            setNotice('labelsLoaded');\n        }\n        else {\n            const parsed = parsePrinterConfiguration(xml);\n            setBackup({ configuration: parsed, name: file.name });\n            setBackupDrafts({});\n            setSourceKind('backup');\n            setReview(false);\n            setNotice('xmlLoaded');\n        }\n    }\n    catch (reason) {\n        setError({ scope: 'import', message: reason instanceof Error ? reason.message : String(reason) });\n    }\n    finally {\n        operation.current = false;\n        setBusy(null);\n    }\n}\n","restoreSelectedParameter":"async function restoreSelectedParameter() {\n    if (!bridge || operation.current || !endpointValid || !backup || !savedParam || !selectedParam)\n        return;\n    if (printerChanges.length && !liveCurrent) {\n        setError({ scope: 'restore', message: t.stale });\n        return;\n    }\n    const key = savedParam.key;\n    operation.current = true;\n    setBusy('restore');\n    setError(undefined);\n    setNotice('');\n    let reading = false;\n    try {\n        // Preserve other pending printer edits against their original baseline.\n        // When there are none, compare the backup with a fresh device snapshot.\n        let current = live?.configuration;\n        if (!printerChanges.length || !current) {\n            reading = true;\n            current = installLive((await bridge.readConfiguration({ host: endpoint.host.trim(), port: Number(endpoint.port) })).xml);\n            reading = false;\n        }\n        const preview = previewPrinterRestore(backup.configuration, current, language);\n        const entry = preview.entries.find(candidate => candidate.key === key);\n        if (entry?.issue) {\n            const messages = { missing: t.restoreMissing, type: t.restoreType, readonly: t.restoreReadonly, invalid: t.restoreInvalid };\n            throw new Error(messages[entry.issue]);\n        }\n        const staged = entry ? stagePrinterRestore(preview, [key]) : {};\n        setPrinterDrafts(previous => mergeConfigurationDrafts(previous, staged, key));\n        setSourceKind('printer');\n        setSelected(key);\n        setSearch('');\n        setOnlyChanges(false);\n        setReview(Boolean(entry));\n        setRestoreSource(entry ? backup.name : '');\n        setNotice(entry ? 'restorePrepared' : 'restoreUnchanged');\n    }\n    catch (reason) {\n        if (reading)\n            setLiveTrusted(false);\n        setError({ scope: 'restore', message: reason instanceof Error ? reason.message : String(reason) });\n    }\n    finally {\n        operation.current = false;\n        setBusy(null);\n    }\n}\n","prepareRestoreMany":"async function prepareRestoreMany() {\n    if (!bridge || operation.current || !endpointValid || !backup)\n        return;\n    if (printerChanges.length && !liveCurrent) {\n        setError({ scope: 'restore', message: t.stale });\n        return;\n    }\n    operation.current = true;\n    setBusy('restore');\n    setError(undefined);\n    let reading = false;\n    try {\n        let current = live?.configuration;\n        if (!printerChanges.length || !current) {\n            reading = true;\n            current = installLive((await bridge.readConfiguration({ host: endpoint.host.trim(), port: Number(endpoint.port) })).xml);\n            reading = false;\n        }\n        const preview = previewPrinterRestore(backup.configuration, current, language);\n        setRestorePreview(preview);\n        setRestoreKeys([]);\n    }\n    catch (reason) {\n        if (reading)\n            setLiveTrusted(false);\n        setError({ scope: 'restore', message: reason instanceof Error ? reason.message : String(reason) });\n        report('restore', 'error', reason instanceof Error ? reason.message : String(reason));\n    }\n    finally {\n        operation.current = false;\n        setBusy(null);\n    }\n}\n"}};
+
+module.exports.endpointFunctions={"initialEndpoint":"function initialEndpoint() {\n    try {\n        const saved = JSON.parse(localStorage.getItem(ADDRESS_KEY) || 'null');\n        if (saved && typeof saved.host === 'string' && Number.isInteger(saved.port))\n            return { host: saved.host, port: String(saved.port) };\n    }\n    catch { /* A malformed or unavailable preference does not block the editor. */ }\n    return { host: '192.168.1.31', port: '3001' };\n}\n","isIpAddress":"function isIpAddress(host) {\n    if (/^\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(host))\n        return host.split('.').every(part => /^(0|[1-9]\\d{0,2})$/.test(part) && Number(part) <= 255);\n    if (!host.includes(':'))\n        return false;\n    try {\n        return new URL(`http://[${host}]/`).hostname.startsWith('[');\n    }\n    catch {\n        return false;\n    }\n}\n"};

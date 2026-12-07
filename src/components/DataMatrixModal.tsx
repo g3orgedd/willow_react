@@ -21,18 +21,22 @@ export function DataMatrixModal() {
         aria-modal="true"
         aria-labelledby="dataMatrixModalTitle"
         aria-describedby="dataMatrixModalSubtitle"
+        tabIndex={-1}
       >
-        <div className="modal__header">
-          <div>
+        <header className="modal__header">
+          <div className="templateWizard__topline">
             <div className="modal__title" id="dataMatrixModalTitle">Add DataMatrix</div>
-            <div className="modal__subtitle" id="dataMatrixModalSubtitle">
-              Select the code format and serial number length.
-            </div>
+            <button id="btnCloseDataMatrix" className="btn btn--text modal__close" type="button" aria-label="Close">
+              <img className="iconButton__icon" src="/resourses/Icons/close_24dp.svg" alt="" aria-hidden="true" />
+            </button>
           </div>
-        </div>
+          <div className="modal__subtitle" id="dataMatrixModalSubtitle">
+            Select the code format, module size and serial number length.
+          </div>
+        </header>
 
-        <div className="dialogContent">
-          <div className="form form--dialog">
+        <div className="dialogContent templateWizard__content">
+          <div className="form form--dialog dataMatrixModal__form">
             <div className="fieldRow">
               <label htmlFor="newDataMatrixSymbolSize">Code format</label>
               <select id="newDataMatrixSymbolSize" className="select" defaultValue="">
@@ -44,6 +48,13 @@ export function DataMatrixModal() {
             </div>
 
             <div className="fieldRow">
+              <label htmlFor="newDataMatrixModuleSize">Module size</label>
+              <select id="newDataMatrixModuleSize" className="select" defaultValue="0.50">
+                <option value="0.50">0.50</option>
+              </select>
+            </div>
+
+            <div className="fieldRow dataMatrixModal__snRow">
               <label id="newDataMatrixSnValueLabel" htmlFor="newDataMatrixSnValue">SN value</label>
               <input id="newDataMatrixSnValue" type="hidden" defaultValue="000000" />
               <div className="fieldFilter snLengthSelector" role="group" aria-labelledby="newDataMatrixSnValueLabel">
@@ -56,7 +67,7 @@ export function DataMatrixModal() {
           </div>
         </div>
 
-        <div className="modal__actions">
+        <div className="modal__actions templateWizard__footer">
           <button id="btnCancelDataMatrix" className="btn btn--text" type="button">Cancel</button>
           <button id="btnConfirmDataMatrix" className="btn btn--primary" type="button">Add</button>
         </div>

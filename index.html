@@ -34,9 +34,24 @@
         document.documentElement.dataset.themePreference = preference;
         document.documentElement.dataset.theme = resolved;
         document.documentElement.style.colorScheme = resolved;
+        let language = "en";
+        let leftPanelCollapsed = false;
+        let inspectorCollapsed = false;
+        try {
+          const saved = localStorage.getItem("glyphXml.uiLanguage");
+          if (saved === "ru" || saved === "en") language = saved;
+          leftPanelCollapsed = localStorage.getItem("glyphXml.leftPanelCollapsed") === "1";
+          inspectorCollapsed = sessionStorage.getItem("glyphXml.inspectorCollapsed") === "1";
+        } catch {
+          // Keep a usable first frame when browser storage is restricted.
+        }
+        document.documentElement.lang = language;
+        document.documentElement.dataset.startup = "loading";
+        window.__GLYPH_UI_BOOT__ = { language, leftPanelCollapsed, inspectorCollapsed };
       })();
     </script>
     <link rel="preload" href="/resourses/Fonts/Geist.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/resourses/Fonts/NType.otf" as="font" type="font/otf" crossorigin />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>

@@ -36,9 +36,10 @@ function install(context, fields = context.state.fields) {
     scaleX() { return this.options.scaleX ?? 1; }
     scaleY() { return this.options.scaleY ?? 1; }
     getSelfRect() { return { x: 1, y: 0, width: 8, height: 6 }; }
+    sceneFunc(callback) { if (callback) this.draw = callback; return this.draw; }
   }
   context.Konva = {
-    Path: class extends Node { getClassName() { return 'Path'; } },
+    Path: class extends Node { getClassName() { return 'Path'; } _sceneFunc(context) { context.commands.push('draw'); } },
     Image: class extends Node { getClassName() { return 'Image'; } },
   };
   context.mmToPx = (mm) => mm * 12 * zoom;
@@ -82,6 +83,61 @@ test('all five text types display the native outline as a path without creating 
     assert.equal(node._ciffPreviewTextStyle.vector, true);
     assert.deepEqual(plain(node.getSelfRect()), { x: 0, y: 0, width: 120, height: 48 });
     assert.deepEqual(plain(node._ciffPreviewTextStyle.measuredTextBounds), { x: 0, y: 0, width: 120, height: 48 });
+  }
+});
+
+test('printer dot view reuses the native bitmap and paints it without smoothing', async () => {
+  const field = makeField();
+  const api = load([field]);
+  // The actual Konva path exposes these methods; the lightweight stub omits them.
+  api.context.Konva.Path.prototype._readDataAttribute = () => {};
+  api.context.Konva.Path.prototype.getLayer = () => null;
+  vm.runInContext('showPrinterDots = true', api.context);
+  const node = await resolvePreview(api, field);
+  const bitmap = api.images[0];
+  assert.ok(bitmap.decoded);
+  const drawing = { _context: {}, commands: [], drawImage(...args) { this.commands.push(args); } };
+  node.sceneFunc().call(node, drawing);
+  assert.deepEqual(drawing.commands, ['draw']);
+  bitmap.complete = true;
+  bitmap.naturalWidth = 120;
+  node.sceneFunc().call(node, drawing);
+  assert.deepEqual(drawing.commands[1], [bitmap, 0, 0]);
+  assert.equal(drawing._context.imageSmoothingEnabled, false);
+  api.context.makeNativeTextPreviewNode(field, 'AB');
+  assert.equal(api.images.length, 1);
+  assert.equal(api.requests.length, 1);
+  assert.deepEqual(plain(node.getSelfRect()), { x: 0, y: 0, width: 120, height: 48 });
+});
+
+test('text block outlines clip overflow to their native frame before painting', async () => {
+  const field = makeField('ComplexText');
+  field.block = { width: 2001, height: 1201, minFontSize: 4 };
+  const api = load([field]);
+  const node = await resolvePreview(api, field);
+  const commands = [];
+  const drawing = { commands, save() { commands.push('save'); }, beginPath() { commands.push('begin'); },
+    rect(...args) { commands.push(['rect', ...args]); }, clip() { commands.push('clip'); }, restore() { commands.push('restore'); } };
+  node.sceneFunc().call(node, drawing);
+  assert.deepEqual(commands, ['save', 'begin', ['rect', 0, 0, 120, 48], 'clip', 'draw', 'restore']);
+  assert.deepEqual(plain(node.getSelfRect()), { x: 0, y: 0, width: 120, height: 48 });
+});
+
+test('text block selection retains an exact frame across zoom and rotation despite printer-dot rounding', async () => {
+  const field = makeField('ComplexText');
+  field.geom = { x: 227, y: 142, w: 2001, h: 1201 };
+  field.block = { width: 2001, height: 1201, minFontSize: 4 };
+  const api = load([field]);
+  await resolvePreview(api, field, { width: 240, height: 144, outlinePath: outline });
+  for (const zoom of [0.5, 1.333, 4]) for (const orientation of [0, 90, 180, 270]) {
+    api.zoom(zoom); field.orientation = orientation;
+    const node = api.context.makeNativeTextPreviewNode(field, 'AB');
+    const b = node._ciffPreviewTextStyle.measuredTextBounds;
+    assert.ok(Math.abs(node.x() + b.x * node.scaleX()) < 1e-9);
+    assert.ok(Math.abs(node.y() + b.y * node.scaleY()) < 1e-9);
+    assert.ok(Math.abs(b.width * node.scaleX() - 2001 / 100 * 12 * zoom) < 1e-9);
+    assert.ok(Math.abs(b.height * node.scaleY() - 1201 / 100 * 12 * zoom) < 1e-9);
+    assert.deepEqual(field.geom, { x: 227, y: 142, w: 2001, h: 1201 });
   }
 });
 

@@ -1,13 +1,43 @@
+function openTemplateTestData(trigger: HTMLElement) {
+  let anchor: HTMLElement | null = trigger;
+  if (trigger.closest('#mobilePanelMenu')) {
+    document.getElementById('mobilePanelMenuClose')?.click();
+    anchor = document.getElementById('mobilePanelMenuToggle');
+  }
+  window.dispatchEvent(new CustomEvent('glyph:open-template-test-data', { detail: { anchor } }));
+}
+
 export function RightPanel() {
   return (
     <>
       <aside id="inspectorPanel" className="panel panel--right inspector surface-card" aria-label="Inspector">
-        <button id="btnInspectorExpand" className="inspectorCollapsedRail" type="button" aria-label="Open inspector" aria-expanded="false">
-          <span className="inspectorCollapsedRail__chevron" aria-hidden="true">
-            <img className="inspectorControlIcon" src="/resourses/Icons/chevron_backward.svg" alt="" />
-          </span>
-          <span id="inspectorCollapsedLabel" className="inspectorCollapsedRail__label">Properties</span>
+        <button id="btnInspectorExpand" className="btn btn--ghost btn--icon inspectorIconButton inspectorCollapsedRail" type="button" aria-label="Open inspector" aria-expanded="false">
+          <img className="inspectorControlIcon" src="/resourses/Icons/chevron_backward.svg" alt="" aria-hidden="true" />
         </button>
+
+        <div id="inspectorCollapsedActions" className="inspectorCollapsedActions" aria-hidden="true">
+          <button id="btnInspectorAppSettingsCollapsed" className="inspectorIconButton" type="button" aria-label="Application settings" aria-expanded="false">
+            <img className="inspectorControlIcon" src="/resourses/Icons/settings_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+          <button id="btnInspectorObjectMenuCollapsed" className="inspectorIconButton hidden" type="button" aria-label="Object actions" aria-haspopup="menu" aria-expanded="false">
+            <img className="inspectorControlIcon" src="/resourses/Icons/more_vert_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div id="inspectorCollapsedEditors" className="inspectorCollapsedEditors" aria-hidden="true">
+          <button id="btnOpenOffsetsEditorCollapsed" className="inspectorIconButton" type="button" aria-label="Date offset editor" aria-haspopup="dialog" aria-controls="offsetsEditorModal" data-inspector-editor-target="btnOpenOffsetsEditor">
+            <img className="inspectorControlIcon" src="/resourses/Icons/move_up_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+          <button id="btnOpenHiddenFieldsEditorCollapsed" className="inspectorIconButton" type="button" aria-label="Hidden field editor" aria-haspopup="dialog" aria-controls="hiddenFieldsEditorModal" data-inspector-editor-target="btnOpenHiddenFieldsEditor">
+            <img className="inspectorControlIcon" src="/resourses/Icons/visibility_off_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+          <button id="btnOpenDataMatrixEditorCollapsed" className="inspectorIconButton" type="button" aria-label="DataMatrix profile" aria-haspopup="dialog" aria-controls="dataMatrixEditorModal" data-inspector-editor-target="btnOpenDataMatrixEditor">
+            <img className="inspectorControlIcon" src="/resourses/Icons/datamatrix_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+          <button id="btnTemplateTestDataCollapsed" className="inspectorIconButton" type="button" aria-label="Field test data" aria-haspopup="dialog" aria-controls="templateTestData" onClick={event => openTemplateTestData(event.currentTarget)}>
+            <img className="inspectorControlIcon" src="/resourses/Icons/data_table_24dp.svg" alt="" aria-hidden="true" />
+          </button>
+        </div>
 
         <div id="inspectorExpanded" className="inspectorExpanded">
           <header className="inspectorHeader">
@@ -22,7 +52,7 @@ export function RightPanel() {
               <button id="btnInspectorObjectMenu" className="inspectorIconButton hidden" type="button" aria-label="Object actions" aria-haspopup="menu" aria-expanded="false">
                 <img className="inspectorControlIcon" src="/resourses/Icons/more_vert_24dp.svg" alt="" aria-hidden="true" />
               </button>
-              <button id="btnInspectorCollapse" className="inspectorIconButton inspectorCollapseButton" type="button" aria-label="Collapse inspector" aria-expanded="true">
+              <button id="btnInspectorCollapse" className="btn btn--ghost inspectorIconButton inspectorCollapseButton" type="button" aria-label="Collapse inspector" aria-expanded="true">
                 <img className="inspectorControlIcon" src="/resourses/Icons/chevron_forward.svg" alt="" aria-hidden="true" />
               </button>
             </div>
@@ -37,15 +67,15 @@ export function RightPanel() {
               <div id="propsEmpty" className="muted hidden">No object selected</div>
               <div id="propsPanel" className="inspectorFieldPanel hidden"></div>
 
-              <details id="objectAdvancedSection" className="inspectorDisclosure hidden">
-                <summary className="inspectorDisclosure__summary">Advanced</summary>
-                <div className="inspectorDisclosure__body inspectorActionList">
-                  <button id="btnOpenDataMatrixEditor" className="btn btn--ghost btn--wide inspectorAction__button" type="button">
+              <section id="objectAdvancedSection" className="inspectorSection inspectorDisclosure hidden" data-inspector-collapsed="true">
+                <div className="inspectorSection__title" id="objectAdvancedSectionTitle">Content</div>
+                <div className="inspectorSection__content inspectorActionList">
+                  <button id="btnOpenDataMatrixEditor" className="btn btn--ghost btn--wide inspectorAction__button inspectorAction__button--compact" type="button" aria-haspopup="dialog" aria-controls="dataMatrixEditorModal">
                     <img className="buttonIcon" src="/resourses/Icons/datamatrix_24dp.svg" alt="" aria-hidden="true" />
                     <span>DataMatrix profile</span>
                   </button>
                 </div>
-              </details>
+              </section>
             </section>
 
             <section id="inspectorTemplateContext" className="inspectorContext" aria-hidden="false">
@@ -90,22 +120,35 @@ export function RightPanel() {
                         <option value="10">10 mm</option>
                       </select>
                     </div>
+                    <div className="inspectorSwitchCard">
+                      <label className="checkboxField inspectorSwitch" htmlFor="printerDots">
+                        <span id="printerDotsLabel" className="checkboxField__label">Printer dots</span>
+                        <input id="printerDots" className="checkboxField__native" type="checkbox" role="switch" />
+                        <span className="checkboxField__switch" aria-hidden="true">
+                          <span className="checkboxField__handle" />
+                        </span>
+                      </label>
+                    </div>
                   </div>
                 </section>
 
-                <details id="templateAdvancedSection" className="inspectorDisclosure">
-                  <summary className="inspectorDisclosure__summary">Advanced</summary>
-                  <div className="inspectorDisclosure__body inspectorActionList">
-                    <button id="btnOpenOffsetsEditor" className="btn btn--ghost btn--wide inspectorAction__button" type="button">
+                <section id="templateAdvancedSection" className="inspectorSection inspectorDisclosure" data-inspector-collapsed="true">
+                  <div className="inspectorSection__title" id="templateAdvancedSectionTitle">Advanced</div>
+                  <div className="inspectorSection__content inspectorActionList">
+                    <button id="btnOpenOffsetsEditor" className="btn btn--ghost btn--wide inspectorAction__button inspectorAction__button--compact" type="button">
                       <img className="buttonIcon" src="/resourses/Icons/move_up_24dp.svg" alt="" aria-hidden="true" />
                       <span>Date offset editor</span>
                     </button>
-                    <button id="btnOpenHiddenFieldsEditor" className="btn btn--ghost btn--wide inspectorAction__button" type="button">
+                    <button id="btnOpenHiddenFieldsEditor" className="btn btn--ghost btn--wide inspectorAction__button inspectorAction__button--compact" type="button">
                       <img className="buttonIcon" src="/resourses/Icons/visibility_off_24dp.svg" alt="" aria-hidden="true" />
                       <span>Hidden field editor</span>
                     </button>
+                    <button id="btnTemplateTestData" className="btn btn--ghost btn--wide inspectorAction__button inspectorAction__button--compact" type="button" aria-haspopup="dialog" aria-controls="templateTestData" onClick={event => openTemplateTestData(event.currentTarget)}>
+                      <img className="buttonIcon" src="/resourses/Icons/data_table_24dp.svg" alt="" aria-hidden="true" />
+                      <span>Field test data</span>
+                    </button>
                   </div>
-                </details>
+                </section>
               </div>
             </section>
           </div>
@@ -124,7 +167,7 @@ export function RightPanel() {
         </button>
       </div>
 
-      <div id="inspectorAppSettings" className="inspectorPopover inspectorAppSettings surface-card hidden" role="dialog" aria-labelledby="inspectorAppSettingsTitle">
+      <div id="inspectorAppSettings" className="inspectorPopover inspectorAppSettings surface-card hidden" role="dialog" aria-labelledby="inspectorAppSettingsTitle" tabIndex={-1}>
         <div className="inspectorPopover__title" id="inspectorAppSettingsTitle">Application settings</div>
         <div className="inspectorSettingsGrid">
           <div className="fieldRow">

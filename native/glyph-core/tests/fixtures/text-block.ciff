@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-16"?>
+<ImageDesign Version="23" xml:space="default"><Header DesignedFor="DataFlex 6330(53mm) - Continuous"><ClStVersionInfo>PyOA!LMe37jF5gGD_OEeQJPAIR3Et2HVCOk4RKDB93Hl9AjBVgIOzL2x64vRUW8LPDPLLM!BMqKMGOFnPSPOKJISVPRpQ8SMUwTRC6L7K7tI0TK5_SIXMDPRIXMPL0JiOF!QGoPAE1Mw5NjBUi8KXV1tSRRCKWSOM7HcLQVK7X4P5PP_NQS87X9TNN1gG1dCKNDGoUAMSI78IYRSUVViT6hIV19Rt7ISS3_A4JU6iFK3U8xIVvO5wV5hKVkV</ClStVersionInfo></Header><SubImage ImageReference="1"><SubHeader FormatName="Default" PrinterFormatName="Default"><ImageWidth>2225</ImageWidth><ImageHeight>2142</ImageHeight><MaxImageWidth>2500</MaxImageWidth><MaxImageHeight>3000</MaxImageHeight><XRes>0.120000</XRes><CurrentOrientation>0</CurrentOrientation></SubHeader><Field Name="Field00"><FldType>ComplexText</FldType><CLSID>{9A1D9CED-4EA5-11D5-8DAE-0050DAFE8A9F}</CLSID><X>225</X><Y>142</Y><W>2000</W><H>2000</H><Ln>1</Ln><CalcData><![CDATA[Block Field
+1
+2
+3
+4
+5]]></CalcData><Data><Object Reference=""><DataType>0</DataType><Default><![CDATA[Block Field
+1
+2
+3
+4
+5]]></Default></Object></Data><Text><Font><Pitch>10</Pitch></Font><Block Compatibility="0"><BlkW>2000</BlkW><BlkH>2000</BlkH><MinFontSize>4</MinFontSize></Block></Text></Field></SubImage><GenericSettings><ImageMapping><Map SubIMageRef="1">1</Map></ImageMapping></GenericSettings></ImageDesign>

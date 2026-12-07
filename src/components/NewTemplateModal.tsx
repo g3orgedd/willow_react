@@ -54,13 +54,21 @@ export function NewTemplateModal() {
   return (
     <div id="newTemplateModal" className="modal hidden" aria-hidden="true">
       <div className="modal__backdrop" data-modal-close="1"></div>
-      <div className="modal__card modal__card--builder templateWizard surface-card" role="dialog" aria-modal="true" aria-labelledby="newTemplateTitle">
+      <div className="modal__card modal__card--builder templateWizard surface-card" role="dialog" aria-modal="true" aria-labelledby="newTemplateTitle" aria-describedby="templateBuilderSubtitle" tabIndex={-1}>
         <header className="modal__header templateWizard__header">
-          <div className="templateWizard__heading">
+          <div className="templateWizard__topline">
             <div className="modal__title templateWizard__title" id="newTemplateTitle">Create template</div>
-            <div className="modal__subtitle templateWizard__subtitle" id="templateBuilderSubtitle">Choose how to create a template.</div>
+            <button id="btnCloseNewTemplate" className="btn btn--text modal__close templateWizard__close" type="button" aria-label="Close">
+              <img className="iconButton__icon" src="/resourses/Icons/close_24dp.svg" alt="" aria-hidden="true" />
+            </button>
           </div>
-          <div className="builderProgress templateWizard__stepCounter" id="templateBuilderProgress" aria-live="polite"></div>
+          <div className="templateWizard__stepMeta">
+            <div className="modal__subtitle templateWizard__subtitle" id="templateBuilderSubtitle" tabIndex={-1}>Choose how to create a template.</div>
+            <div className="builderProgress templateWizard__stepCounter" id="templateBuilderProgress" aria-live="polite" hidden></div>
+          </div>
+          <ol id="templateBuilderSteps" className="templateWizard__progressTrack" hidden>
+            {[1, 2, 3, 4, 5].map((step) => <li key={step} data-builder-progress-step={step} />)}
+          </ol>
         </header>
 
         <div className="dialogContent builderDialogContent templateWizard__content">
@@ -89,14 +97,14 @@ export function NewTemplateModal() {
               </div>
               <div className="fieldRow">
                 <label htmlFor="newTemplateWidth">Width (mm)</label>
-                <input id="newTemplateWidth" className="input" type="number" min="0.01" max="53.33" step="0.01" />
+                <input id="newTemplateWidth" className="input" type="number" min="0.01" max="53.33" step="0.01" aria-describedby="builderSizeHint" />
               </div>
               <div className="fieldRow">
                 <label htmlFor="newTemplateHeight">Height (mm)</label>
-                <input id="newTemplateHeight" className="input" type="number" min="0.01" max="75.00" step="0.01" />
+                <input id="newTemplateHeight" className="input" type="number" min="0.01" max="75.00" step="0.01" aria-describedby="builderSizeHint" />
               </div>
             </div>
-            <div className="note builderSizeHint">For 53 mm print heads the supported range is 53.33 by 75.00 mm.</div>
+            <div id="builderSizeHint" className="note builderSizeHint"></div>
           </div>
 
           <div className="builderStep templateWizard__step" data-builder-step="2" hidden>
@@ -131,8 +139,8 @@ export function NewTemplateModal() {
               <div className="fieldRow" id="builderPartyGtinRow" hidden>
                 <span id="builderPartyGtinLabel" data-builder-i18n="builder.party.gtinField">GTIN field</span>
                 <div className="fieldFilter snLengthSelector" role="group" aria-labelledby="builderPartyGtinLabel">
-                  <button className="fieldFilter__button" type="button" data-builder-party-gtin="GTIN" aria-pressed="false">GTIN</button>
-                  <button className="fieldFilter__button fieldFilter__button--active" type="button" data-builder-party-gtin="GTIN2" aria-pressed="true">GTIN2</button>
+                  <button className="fieldFilter__button fieldFilter__button--active" type="button" data-builder-party-gtin="GTIN" aria-pressed="true">GTIN</button>
+                  <button className="fieldFilter__button" type="button" data-builder-party-gtin="GTIN2" aria-pressed="false">GTIN2</button>
                 </div>
               </div>
               <div className="fieldRow" id="builderPartyOptions" hidden>
@@ -140,6 +148,13 @@ export function NewTemplateModal() {
                 <div className="fieldFilter snLengthSelector" role="group" aria-labelledby="builderPartyCounterLabel">
                   <button className="fieldFilter__button fieldFilter__button--active" type="button" data-builder-box-counter="false" aria-pressed="true" data-builder-i18n="builder.party.counterOff">No counter</button>
                   <button className="fieldFilter__button" type="button" data-builder-box-counter="true" aria-pressed="false" data-builder-i18n="builder.party.counterOn">With counter</button>
+                </div>
+              </div>
+              <div className="fieldRow" id="builderPartyWeightOptions" hidden>
+                <span id="builderPartyWeightLabel" data-builder-i18n="builder.party.weight">Weight</span>
+                <div className="fieldFilter snLengthSelector" role="group" aria-labelledby="builderPartyWeightLabel">
+                  <button className="fieldFilter__button fieldFilter__button--active" type="button" data-builder-party-weight="false" aria-pressed="true" data-builder-i18n="builder.party.weightOff">Without weight</button>
+                  <button className="fieldFilter__button" type="button" data-builder-party-weight="true" aria-pressed="false" data-builder-i18n="builder.party.weightOn">With weight</button>
                 </div>
               </div>
               <div className="fieldRow" id="builderSnLengthRow">
@@ -150,12 +165,12 @@ export function NewTemplateModal() {
                   <button className="fieldFilter__button" type="button" data-builder-sn-length="13" aria-pressed="false">13</button>
                 </div>
               </div>
-              <p id="builderPartyDataHint" className="note" hidden data-builder-i18n="builder.party.dataHint">SN: up to 12 characters (initial value: 10 zeros). Production date: 6 characters. Box counter: 5 characters.</p>
             </div>
           </div>
 
           <div className="builderStep templateWizard__step" data-builder-step="4" hidden>
-            <div className="builderFieldGrid templateWizard__fieldGrid">
+            <div id="builderFieldsCount" className="templateWizard__selectionCount" role="status" aria-live="polite"></div>
+            <div className="builderFieldGrid templateWizard__fieldGrid" role="group" aria-labelledby="templateBuilderSubtitle" aria-describedby="builderFieldsCount">
               {extraFields.map(([id, label]) => (
                 <label className="builderFieldChoice" key={id}>
                   <input type="checkbox" data-builder-field={id} />
@@ -187,7 +202,7 @@ export function NewTemplateModal() {
 
         <div className="modal__actions templateWizard__footer">
           <button id="btnCancelNewTemplate" className="btn btn--text" type="button">Cancel</button>
-          <button id="btnBuilderBack" className="btn btn--text" type="button" hidden>Back</button>
+          <button id="btnBuilderBack" className="btn btn--tonal" type="button" hidden>Back</button>
           <button id="btnBuilderNext" className="btn btn--primary" type="button" disabled>Next</button>
           <button id="btnCreateNewTemplate" className="btn btn--primary" type="button" hidden>Create</button>
         </div>

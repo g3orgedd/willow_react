@@ -54,12 +54,11 @@ function loadRuntime(input = fixtureBytes) {
     clamp: (min, max, value) => Math.max(min, Math.min(max, value)),
     elZoomRange: { min: '25', max: '400', value: '100', setAttribute() {} },
     elZoomLabel: { textContent: '100%' },
-    elStatusLeft: { textContent: '' },
     elToggleGrid: { checked: true },
     gridLayer: { destroyChildren: () => { grid.length = 0; }, add: (node) => grid.push(node), draw() {} },
-    stage: { position() {}, x: () => 20, y: () => 20 },
+    stage: { position() {}, x: () => 20, y: () => 20, width: () => 600, height: () => 800 },
   });
-  context.window.Konva = { Rect: DrawNode, Line: DrawNode };
+  context.window.Konva = { Rect: DrawNode, Shape: DrawNode };
   vm.runInContext(fs.readFileSync(path.join(MODULES, '10-canvas-ui.js'), 'utf8'), context);
   // The shared compatibility harness stubs geometry validation. Restore the
   // production validators in a separate scope to include actual save eligibility.
@@ -94,8 +93,6 @@ test('attached CIFF loads as 16 x 16 mm while its 25.16 x 25.58 mm Image bounds 
   assert.equal(runtime.state.subImage.height, 2558);
   assert.equal(runtime.state.subImage.maxWidth, 1600);
   assert.equal(runtime.state.subImage.maxHeight, 1600);
-  assert.match(runtime.context.elStatusLeft.textContent, /Overall size: 16\.00 x 16\.00 mm/);
-  assert.match(runtime.context.elStatusLeft.textContent, /Used area: 25\.16 x 25\.58 mm/);
   assert.deepEqual(
     [runtime.context.getHardwareAreaBoundsInternal().w, runtime.context.getHardwareAreaBoundsInternal().h],
     [3200, 7500],
@@ -332,7 +329,13 @@ test('zoom changes grid pixels and ruler spacing without changing physical dimen
     assert.equal(context.getPixelsPerMm(), pxPerMm);
     assert.deepEqual([grid[0].attrs.width, grid[0].attrs.height], [20 * pxPerMm, 30 * pxPerMm]);
     assert.equal(context.mmToInternal(context.pxToMm(5 * pxPerMm)), 500);
-    assert.ok(grid.some(({ attrs }) => attrs.points?.[0] === pxPerMm && attrs.points?.[2] === pxPerMm));
+    assert.equal(grid.length, 2, 'paper and one grid shape at every zoom');
+    const lines = [];
+    grid[1].attrs.sceneFunc({ _context: {
+      beginPath() {}, moveTo(x, y) { lines.push([x, y]); },
+      lineTo(x, y) { lines.at(-1).push(x, y); }, stroke() {},
+    } });
+    assert.ok(lines.some(([x1, y1, x2, y2]) => x1 === pxPerMm && x2 === pxPerMm && y1 === 0 && y2 === 30 * pxPerMm));
 
     const ticks = [];
     const drawing = {

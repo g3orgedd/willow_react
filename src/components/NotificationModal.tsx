@@ -1,3 +1,5 @@
+import { ModalCloseButton } from './ModalCloseButton';
+
 export function NotificationModal() {
   return (
     <div id="notificationModal" className="modal hidden" aria-hidden="true">
@@ -10,10 +12,11 @@ export function NotificationModal() {
         aria-describedby="notificationModalMessage"
       >
         <div className="modal__header">
-          <div>
+          <div className="modal__topline">
             <div className="modal__title" id="notificationModalTitle">Notice</div>
-            <div className="modal__subtitle" id="notificationModalMessage"></div>
+            <ModalCloseButton dismissAction="btnCloseNotification" />
           </div>
+          <div className="modal__subtitle" id="notificationModalMessage"></div>
         </div>
 
         <div className="modal__actions">

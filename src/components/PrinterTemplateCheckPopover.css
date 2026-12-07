@@ -1,0 +1,10 @@
+.printerJobs__checks.inspectorPopover { position:fixed; inset:auto; margin:0; padding:16px; border:0; max-height:none; color:var(--md-sys-color-on-surface); overflow:auto; }
+.printerJobs__checks:not(:popover-open) { display:none; }
+.printerJobs__checks[aria-hidden="true"] { pointer-events:none; }
+.printerJobs__checkHeader { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.printerJobs__checkHeader > strong { font-size:1rem; font-weight:500; }
+.printerJobs__checkName { display:block; font-size:.875rem; font-weight:500; overflow-wrap:anywhere; }
+.printerJobs__checkPurpose { margin:6px 0 12px; font-size:.875rem; line-height:1.5; color:var(--md-sys-color-on-surface-variant); }
+.printerJobs__checkCounts { margin:0 0 12px; font-size:.875rem; color:var(--md-sys-color-on-surface-variant); }
+.printerJobs__checks .templateChecks__issue { justify-content: flex-start; color: inherit; font-size: inherit; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
+.printerJobs__checks .templateChecks__issue:focus-visible:not([data-pointer-focus]) { background: var(--md-sys-color-surface-container-highest); }

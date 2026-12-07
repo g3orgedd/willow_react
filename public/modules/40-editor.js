@@ -2,30 +2,25 @@
 const PRINT_SWITCH_ANIMATION_MS = 220;
 const X_MAG_MIN = 3;
 const X_MAG_MAX = 500;
+const MAX_CIFF_CHARACTERS = 0x7fffffff;
+const MAX_MEASURED_TEXT_CHARACTERS = 4096;
 
-function inputMaxCharacters(value, onChange) {
-  const currentValue = Number.isSafeInteger(value) && value >= 0 ? String(value) : "";
-  let input;
-
-  input = inputText(currentValue, (rawValue) => {
-    const normalizedValue = rawValue.trim();
-    if (normalizedValue === "") {
-      onChange(null);
-      return;
-    }
-
-    const nextValue = Number(normalizedValue);
-    if (!Number.isSafeInteger(nextValue) || nextValue < 0) {
+function inputMaxCharacters(value, onChange, max = MAX_CIFF_CHARACTERS) {
+  let currentValue = Number.isSafeInteger(value) && value > 0 ? String(value) : "";
+  const input = inputText(currentValue, (rawValue) => {
+    const nextValue = Number(rawValue.trim());
+    if (!Number.isSafeInteger(nextValue) || nextValue < 1 || nextValue > max) {
       input.value = currentValue;
       return;
     }
-
+    currentValue = input.value = String(nextValue);
     onChange(nextValue);
   }, { type: "number" });
 
-  input.min = "0";
+  input.min = "1";
+  input.max = String(max);
   input.step = "1";
-  input.placeholder = "Not specified";
+  input.inputMode = "numeric";
   return input;
 }
 
@@ -133,6 +128,7 @@ function applyTextPitchChange(field, value) {
     requestNativeTextPreview(field, makePreviewText(field));
     return pitch;
   }
+  if (field.block || field.fldType === 'ComplexText') return pitch;
   field.geom.h = typeof getClarisoftTextFieldHeightInternal === "function"
     ? getClarisoftTextFieldHeightInternal(pitch)
     : Math.max(1, mmToInternal(pitch * CLARISOFT_TEXT_FIELD_HEIGHT_MM_PER_PITCH));
@@ -165,6 +161,7 @@ function applyTextResizeTransform(field, beforeText, scaleX, scaleY) {
     requestNativeTextPreview(field, makePreviewText(field));
     return { pitch, xMag };
   }
+  if (field.block || field.fldType === 'ComplexText') return { pitch, xMag };
   field.geom.h = typeof getClarisoftTextFieldHeightInternal === "function"
     ? getClarisoftTextFieldHeightInternal(pitch)
     : Math.max(1, mmToInternal(pitch * CLARISOFT_TEXT_FIELD_HEIGHT_MM_PER_PITCH));
@@ -208,6 +205,33 @@ function createMultiFontSizeInput(fields) {
 
   let lastEmitted = current.mixed ? null : current.value;
   return inp;
+}
+
+function createMultiXMagInput(fields) {
+  const values = fields.map((field) => field.text.xMag ?? 100);
+  const mixed = values.some((value) => value !== values[0]);
+  let editSessionStarted = false;
+  const input = inputNumber(values[0], (value) => {
+    if (!Number.isFinite(value)) return;
+    const nextXMag = clamp(X_MAG_MIN, X_MAG_MAX, Math.round(value));
+    if (fields.every((field) => (field.text.xMag ?? 100) === nextXMag)) return;
+
+    if (!editSessionStarted) {
+      pushHistory();
+      editSessionStarted = true;
+    }
+    fields.forEach((field) => {
+      field.text.xMag = nextXMag;
+      if (globalThis.glyphFonts?.render) field._nativeTextGeometryDirty = true;
+    });
+    renderObjects();
+    renderUI();
+  }, { step: 1, integer: true, min: X_MAG_MIN, max: X_MAG_MAX, live: true });
+  input.value = mixed ? "" : String(values[0]);
+  if (mixed) input.placeholder = t("common.mixed");
+  input.addEventListener("change", () => { editSessionStarted = false; });
+  input.addEventListener("blur", () => { editSessionStarted = false; });
+  return input;
 }
 
 function getTextFieldFontStyle(field) {
@@ -278,7 +302,83 @@ function appendTextFontControls(wrap, fields) {
   )), { fullWidth: true });
 }
 
-const INSPECTOR_PROPERTY_SECTION_ORDER = ["basic", "geometry", "content", "text", "datamatrix"];
+const INSPECTOR_PROPERTY_SECTION_ORDER = ["basic", "geometry", "content", "text", "datamatrix", "barcodeFeatures"];
+const INSPECTOR_SECTION_STORAGE_KEY = "glyphXml.inspectorSectionsCollapsed";
+let inspectorSectionPreferences = null;
+
+function getInspectorSectionPreferences() {
+  if (inspectorSectionPreferences) return inspectorSectionPreferences;
+  try {
+    const stored = JSON.parse(window.localStorage?.getItem(INSPECTOR_SECTION_STORAGE_KEY) || "{}");
+    inspectorSectionPreferences = new Map(Object.entries(stored || {}).filter(([, value]) => typeof value === "boolean"));
+  } catch {
+    inspectorSectionPreferences = new Map();
+  }
+  return inspectorSectionPreferences;
+}
+
+function setInspectorSectionExpanded(section, expanded, persist = true) {
+  const toggle = section.querySelector(".inspectorSection__toggle");
+  const body = section.querySelector(".inspectorSection__body");
+  const title = section.querySelector(".inspectorSection__title");
+  if (!toggle || !body || !title) return;
+  if (!expanded && body.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+  if (!expanded && typeof activeCustomSelect !== "undefined" && body.contains(activeCustomSelect?.selectEl)) closeCustomSelect();
+  section.classList.toggle("is-collapsed", !expanded);
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-label", t(expanded ? "inspector.collapseSection" : "inspector.expandSection", { section: title.textContent }));
+  body.inert = !expanded;
+  body.setAttribute("aria-hidden", String(!expanded));
+  if (persist) {
+    const preferences = getInspectorSectionPreferences();
+    preferences.set(section.dataset.inspectorSectionKey, !expanded);
+    try {
+      window.localStorage?.setItem(INSPECTOR_SECTION_STORAGE_KEY, JSON.stringify(Object.fromEntries(preferences)));
+    } catch {
+      // Keep the in-memory preference when browser storage is unavailable.
+    }
+  }
+}
+
+function initializeInspectorSection(section, key) {
+  if (section.dataset.inspectorSectionKey) return;
+  const title = section.querySelector(":scope > .inspectorSection__title");
+  if (!title) return;
+  section.dataset.inspectorSectionKey = key;
+
+  const header = document.createElement("div");
+  header.className = "inspectorSection__header";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "inspectorSection__toggle";
+  const bodyId = `inspector-section-${key}-body`;
+  toggle.setAttribute("aria-controls", bodyId);
+  const reveal = document.createElement("div");
+  reveal.className = "inspectorSection__reveal";
+  const body = document.createElement("div");
+  body.className = "inspectorSection__body";
+  body.id = bodyId;
+  Array.from(section.children).filter((child) => child !== title).forEach((child) => body.appendChild(child));
+  header.appendChild(title);
+  header.appendChild(toggle);
+  reveal.appendChild(body);
+  section.appendChild(header);
+  section.appendChild(reveal);
+  toggle.addEventListener("click", () => setInspectorSectionExpanded(section, toggle.getAttribute("aria-expanded") !== "true"));
+  const collapsed = getInspectorSectionPreferences().get(key) ?? (section.dataset.inspectorCollapsed === "true");
+  setInspectorSectionExpanded(section, !collapsed, false);
+}
+
+function initInspectorSections() {
+  document.querySelectorAll("#inspectorPanel .inspectorSection").forEach((section) => initializeInspectorSection(section, section.id));
+  if (typeof onUiLanguageChange === "function") {
+    onUiLanguageChange(() => {
+      document.querySelectorAll("#inspectorPanel .inspectorSection[data-inspector-section-key]").forEach((section) => {
+        setInspectorSectionExpanded(section, !section.classList.contains("is-collapsed"), false);
+      });
+    });
+  }
+}
 
 function markInspectorItem(element, group, options = {}) {
   if (!element) return element;
@@ -326,108 +426,325 @@ function buildInspectorSections(...propertyGroups) {
 
     section.appendChild(title);
     section.appendChild(grid);
+    initializeInspectorSection(section, `object-${sectionName}`);
     sectionList.appendChild(section);
   });
 
   return sectionList;
 }
 
-function buildObjectInspectorProps(field) {
-  const typeProps = field.fldType === "Barcode" && field.barcode?.dataMatrix
+function buildObjectInspectorProps(field, geometryInputs) {
+  const typeProps = field.fldType === "ComplexText" ? buildTextBlockProps(field)
+    : typeof isGraphicField === "function" && isGraphicField(field) ? buildGraphicProps(field)
+    : field.barcode?.qr ? buildQrProps(field)
+    : field.barcode?.code128 ? buildCode128Props(field)
+    : field.fldType === "Barcode" && field.barcode?.dataMatrix
     ? buildBarcodeProps(field)
     : buildTextLikeProps(field);
-  return buildInspectorSections(buildCommonProps(field), typeProps);
+  return buildInspectorSections(buildCommonProps(field, geometryInputs), typeProps);
 }
 
-function buildMultiSelectionInspectorProps(fields) {
-  return buildInspectorSections(buildMultiSelectionProps(fields));
+function focusTemplateInspectionIssue(issue) {
+  if (issue?.subImage || issue?.code === "name") return false;
+  const field = state.fieldByName.get(issue?.field);
+  if (!state.xmlDoc || !field) return false;
+
+  if (elInspectorPanel?.dataset.collapsed === "true") setInspectorCollapsed(false);
+  selectField(field.name);
+  if (!field._konva && shouldRenderFieldOnCanvas(field)) renderObjects();
+  renderUI();
+
+  const sectionName = issue.code === "bounds" || issue.code === "overlap" ? "geometry"
+    : field.barcode?.dataMatrix ? "datamatrix" : "content";
+  const section = elPropsPanel.querySelector(`.inspectorSection--${sectionName}`);
+  if (section) setInspectorSectionExpanded(section, true, false);
+  requestAnimationFrame(() => {
+    if (state.fieldByName.get(field.name) !== field || state.selectedName !== field.name) return;
+    centerOnField(field);
+    if (section?.getClientRects().length) section.scrollIntoView({ block: "nearest" });
+  });
+  return true;
 }
 
-function buildMultiSelectionProps(fields) {
+globalThis.focusTemplateInspectionIssue = focusTemplateInspectionIssue;
+
+function buildMultiSelectionInspectorProps(fields, geometryInputs) {
+  const wrap = document.createElement("div");
+  wrap.className = "inspectorActionList";
+  wrap.appendChild(buildInspectorSections(buildMultiSelectionProps(fields, geometryInputs)));
+
+  const hasPrinted = fields.some((field) => field.printed);
+  const printButton = document.createElement("button");
+  printButton.id = "btnToggleSelectionPrint";
+  printButton.type = "button";
+  printButton.className = "btn btn--ghost btn--wide inspectorAction__button inspectorAction__button--compact";
+
+  const printIcon = document.createElement("img");
+  printIcon.className = "buttonIcon";
+  printIcon.src = hasPrinted ? "/resourses/Icons/visibility_off_24dp.svg" : "/resourses/Icons/visibility_24dp.svg";
+  printIcon.alt = "";
+  const printLabel = document.createElement("span");
+  printLabel.textContent = t(hasPrinted ? "object.disablePrinting" : "object.enablePrinting");
+  printButton.appendChild(printIcon);
+  printButton.appendChild(printLabel);
+  printButton.addEventListener("click", () => {
+    const wasFocused = document.activeElement === printButton;
+    if (toggleSelectedFieldsPrintOutput() && wasFocused) {
+      $("btnToggleSelectionPrint")?.focus({ preventScroll: true });
+    }
+  });
+  wrap.appendChild(printButton);
+
+  const deleteButton = document.createElement("button");
+  deleteButton.id = "btnDeleteSelection";
+  deleteButton.type = "button";
+  deleteButton.className = "btn btn--ghost btn--danger btn--wide inspectorAction__button inspectorAction__button--compact";
+
+  const icon = document.createElement("span");
+  icon.className = "inspectorMenuItem__icon inspectorMenuItem__icon--delete";
+  icon.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.textContent = t("object.deleteMultiple", { count: fields.length });
+  deleteButton.appendChild(icon);
+  deleteButton.appendChild(label);
+  deleteButton.addEventListener("click", deleteSelected);
+  wrap.appendChild(deleteButton);
+  return wrap;
+}
+
+function buildMultiSelectionProps(fields, geometryInputs) {
   const wrap = document.createElement("div");
   wrap.className = "form";
 
   const fontFields = fields.filter(supportsFontSizeEditing);
+  const { x, y, w, h } = getMultiSelectionGeometryInternal(fields);
+  for (const [key, label, value] of [
+    ["xInput", "field.x", x],
+    ["yInput", "field.y", y],
+    ["widthInput", "field.width", w],
+    ["heightInput", "field.height", h]
+  ]) {
+    const input = inputText(internalToMm(value), () => {}, { readOnly: true });
+    input.classList.add("inspectorPreviewValue");
+    if (geometryInputs) geometryInputs[key] = input;
+    appendInspectorItem(wrap, "geometry", fieldRow(t(label), input));
+  }
 
-  const rotations = fields.map((field) => normalizeOrientation(field.orientation));
-  const firstRotation = rotations[0] ?? 0;
-  const hasMixedRotation = rotations.some((rotation) => rotation !== firstRotation);
-  const rotationOptions = hasMixedRotation
-    ? [{ value: "", label: t("common.mixed") }, ...ALLOWED_ORIENTATIONS.map((deg) => ({ value: String(deg), label: `${deg}\u00B0` }))]
-    : ALLOWED_ORIENTATIONS.map((deg) => ({ value: String(deg), label: `${deg}\u00B0` }));
+  const firstRotation = normalizeOrientation(fields[0]?.orientation);
+  const hasMixedRotation = fields.some((field) => normalizeOrientation(field.orientation) !== firstRotation);
 
-  appendInspectorItem(wrap, "geometry", fieldRow(t("field.rotation"), createMaterialSelect(
-    rotationOptions,
-    hasMixedRotation ? "" : String(firstRotation),
-    (nextValue) => {
-      if (nextValue === "") return;
-      const nextRotation = normalizeOrientation(nextValue);
-      const shouldChange = hasMixedRotation || rotations.some((rotation) => rotation !== nextRotation);
-      if (!shouldChange) return;
-
-      pushHistory();
-      if (!applyMultiFieldRotation(fields, nextRotation, hasMixedRotation, firstRotation)) return;
-      renderObjects();
-      renderUI();
-      renderSelectionPanels();
-    }
-  )), { fullWidth: true });
+  appendInspectorItem(wrap, "geometry", fieldRow(t("field.rotation"), selectOrientation(firstRotation, (nextRotation) => {
+    pushHistory();
+    if (!applyMultiFieldRotation(fields, nextRotation, hasMixedRotation, firstRotation)) return;
+    renderObjects();
+    renderUI();
+    renderSelectionPanels();
+  }, { mixed: hasMixedRotation })), { fullWidth: true });
 
   if (fontFields.length) {
     appendTextFontControls(wrap, fontFields);
-    appendInspectorItem(wrap, "text", fieldRow(t("field.fontSize"), createMultiFontSizeInput(fontFields)), { fullWidth: true });
+    const fontInputs = document.createElement("div");
+    fontInputs.className = "inspectorSection__grid inspectorSection__grid--twoColumns";
+    fontInputs.appendChild(fieldRow(t("field.fontSize"), createMultiFontSizeInput(fontFields)));
+    fontInputs.appendChild(fieldRow(t("field.xMag"), createMultiXMagInput(fontFields)));
+    appendInspectorItem(wrap, "text", fontInputs, { fullWidth: true });
   }
 
   return wrap;
 }
 
-function buildCommonProps(f) {
+function getInspectorFieldModel(field) {
+  const type = field?.fldType;
+  const matrix = type === "Barcode" && Boolean(field?.barcode?.dataMatrix);
+  const date = type === "DateText" || type === "OffsetDateText";
+  const time = type === "TimeText";
+  return { matrix, maxCharacters: !matrix && !date && !time, fixed: type === "FixedText",
+    counter: type === "CounterText", dynamic: date || time || type === "CounterText", dateTime: date || time,
+    date, time, offset: type === "OffsetDateText", dateType: type === "OffsetDateText" ? "calculated" : "current" };
+}
+
+function getInspectorDateTypeEdit(field, value) {
+  const type = value === "calculated" ? "OffsetDateText" : "DateText";
+  return { type, changed: field.fldType !== type, offset: type === "OffsetDateText" };
+}
+
+function normalizeInspectorNumericEdit(value, kind, min = null, max = null) {
+  if (kind === "dimension") return Math.max(1, value);
+  if (kind === "xMag") return clamp(min, max, Math.round(value));
+  if (kind === "counterValue") return String(Math.max(0, Math.round(value)));
+  if (kind === "quietMargin") return Math.max(0, Math.round(value));
+  return Math.max(1, Math.round(value));
+}
+
+function getFieldMaxCharacters(field) {
+  const value = field.data?.maxChars;
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function applyTextValueMaxCharacters(input, field) {
+  const limit = getFieldMaxCharacters(field);
+  if (limit != null && limit <= MAX_CIFF_CHARACTERS) input.maxLength = limit;
+  else input.removeAttribute("maxlength");
+}
+
+let pendingMaxCharactersRefresh = null;
+
+function scheduleMaxCharactersPreviewRefresh(reveal) {
+  const request = { tabId: getActiveTemplateTab()?.id, document: state.xmlDoc };
+  pendingMaxCharactersRefresh = request;
+  const refresh = () => {
+    if (pendingMaxCharactersRefresh !== request) return;
+    pendingMaxCharactersRefresh = null;
+    const sameTemplate = request.tabId == null ? state.xmlDoc === request.document : getActiveTemplateTab()?.id === request.tabId;
+    if (sameTemplate) scheduleNativeTextPreviewRefresh();
+  };
+  requestAnimationFrame(() => {
+    if (pendingMaxCharactersRefresh !== request) return;
+    const transition = reveal.getAnimations().find(animation => animation.transitionProperty === "height");
+    if (transition) transition.finished.then(refresh, refresh);
+    else refresh();
+  });
+}
+
+function buildMaxCharactersControl(field) {
+  const currentLimit = getFieldMaxCharacters(field);
+  const paddedText = field.fldType === "FixedText" && field.data.fixedLen && String(field.data.staticAttr) === "0";
+  // Fixed-length data can be padded all the way to the limit before native text measurement.
+  const max = paddedText ? MAX_MEASURED_TEXT_CHARACTERS : MAX_CIFF_CHARACTERS;
+  const defaultLimit = 32;
+  const previous = field.data.previousMaxChars;
+  const initialValue = currentLimit ?? (Number.isSafeInteger(previous) && previous > 0 && previous <= max ? previous : defaultLimit);
+
+  const commit = (limit) => {
+    const target = state.fieldByName.get(field.name);
+    if (!target) return;
+    const previousLimit = getFieldMaxCharacters(target);
+    if (previousLimit === limit) return;
+    const affectsPadding = paddedText && (target.data.dataType == null || Number(target.data.dataType) === 0);
+    const previewOptions = { fieldByName: new Map() };
+    const previousText = affectsPadding && (previousLimit ?? 0) <= max ? makePreviewText(target, undefined, previewOptions) : null;
+    pushHistory();
+    if (limit == null) target.data.previousMaxChars = previousLimit;
+    target.data.maxChars = limit;
+
+    const valueInput = elPropsPanel.querySelector("[data-field-value-input='1']");
+    if (valueInput?.dataset.fieldName === target.name) applyTextValueMaxCharacters(valueInput, target);
+    if (!target.printed && elHiddenFieldsEditorModal?.getAttribute("aria-hidden") === "false") renderHiddenEditor();
+    if (affectsPadding && previousText !== makePreviewText(target, undefined, previewOptions)) {
+      if (globalThis.glyphFonts?.render) target._nativeTextGeometryDirty = true;
+      synchronizeDependentDataMatrices(target.name);
+      scheduleMaxCharactersPreviewRefresh(reveal);
+    }
+  };
+
+  const row = document.createElement("div");
+  row.className = "inspectorMaxCharacters";
+  const card = document.createElement("div");
+  card.className = "inspectorSwitchCard";
+  const reveal = document.createElement("div");
+  reveal.className = "inspectorMaxCharacters__reveal";
+  reveal.id = "inspectorMaxCharactersValue";
+  const number = inputMaxCharacters(initialValue, commit, max);
+  number.classList.add("inspectorMaxCharacters__input");
+  number.setAttribute("aria-label", t("field.maxCharactersValue"));
+  reveal.appendChild(number);
+  scheduleEnhanceNumberControl(number);
+
+  const syncVisibility = (enabled) => {
+    number.disabled = !enabled;
+    syncCustomNumberControl(number);
+    reveal.setAttribute("aria-hidden", String(!enabled));
+  };
+  const toggle = inputCheckbox(currentLimit != null, (enabled) => {
+    syncVisibility(enabled);
+    if (enabled) {
+      if (Number(number.value) > max) number.value = String(defaultLimit);
+      number.dispatchEvent(new Event("change"));
+    } else {
+      commit(null);
+    }
+    const transition = reveal.getAnimations().find(animation => animation.transitionProperty === "height");
+    if (transition) {
+      // Capturing the tab serializes its undo history and writes it to localStorage.
+      const remaining = transition.effect.getComputedTiming().endTime - (transition.currentTime ?? 0);
+      schedulePersistActiveTemplateTab(remaining);
+    }
+  }, { label: t("field.maxCharacters"), ariaLabel: t("field.maxCharactersToggle") });
+  toggle.classList.add("inspectorSwitch");
+  const checkbox = toggle.querySelector("input");
+  checkbox.setAttribute("role", "switch");
+  checkbox.setAttribute("aria-controls", reveal.id);
+  card.appendChild(toggle);
+  row.appendChild(card);
+  row.appendChild(reveal);
+  syncVisibility(currentLimit != null);
+  return row;
+}
+
+function buildCommonProps(f, geometryInputs) {
   const wrap = document.createElement("div");
   wrap.className = "form";
-  const isDataMatrix = f.fldType === "Barcode" && Boolean(f.barcode?.dataMatrix);
+  const model = getInspectorFieldModel(f);
 
   appendInspectorItem(wrap, "basic", fieldRow(t("field.name"), createFieldNameInput(f)), { fullWidth: true });
-  if (!isDataMatrix) {
-    appendInspectorItem(wrap, "basic", fieldRow(t("field.maxCharacters"), inputMaxCharacters(f.data?.maxChars, (value) => {
-      if (f.data.maxChars === value) return;
-      pushHistory();
-      f.data.maxChars = value;
-      renderUI();
-    })), { fullWidth: true });
-    const typeControl = f.fldType === "FixedText"
-      ? buildFixedTextEntryModeSelect(f)
-      : inputText(f.fldType, () => {}, { disabled: true });
-    appendInspectorItem(wrap, "basic", fieldRow(t("field.type"), typeControl), { fullWidth: true });
+  if (!model.matrix && !f.barcode?.code128 && !f.barcode?.qr) {
+    if (f.fldType !== "ComplexText" && model.maxCharacters && !(typeof isGraphicField === "function" && isGraphicField(f))) {
+      appendInspectorItem(wrap, "basic", buildMaxCharactersControl(f), { fullWidth: true });
+    }
+    if (model.fixed) {
+      appendInspectorItem(wrap, "basic", fieldRow(t("field.type"), buildFixedTextEntryModeSelect(f)), { fullWidth: true });
+    }
   }
 
-  appendInspectorItem(wrap, "geometry", fieldRow(t("field.x"), inputNumber(internalToMm(f.geom.x), (v) => {
+  const xInput = inputNumber(internalToMm(f.geom.x), (v) => {
     pushHistory();
     setFieldPositionInternal(f, mmToInternal(v), f.geom.y);
     renderAll();
-  })));
-  appendInspectorItem(wrap, "geometry", fieldRow(t("field.y"), inputNumber(internalToMm(f.geom.y), (v) => {
+  });
+  const yInput = inputNumber(internalToMm(f.geom.y), (v) => {
     pushHistory();
     setFieldPositionInternal(f, f.geom.x, mmToInternal(v));
     renderAll();
-  })));
-  appendInspectorItem(wrap, "geometry", fieldRow(t("field.width"), inputNumber(internalToMm(f.geom.w), (v) => {
+  });
+  appendInspectorItem(wrap, "geometry", fieldRow(t("field.x"), xInput));
+  appendInspectorItem(wrap, "geometry", fieldRow(t("field.y"), yInput));
+  const widthInput = f.barcode?.code128 || f.barcode?.qr ? inputText(internalToMm(f.geom.w), () => {}, { disabled: true }) : inputNumber(internalToMm(f.geom.w), (v) => {
     pushHistory();
-    f.geom.w = Math.max(1, mmToInternal(v));
+    f.geom.w = normalizeInspectorNumericEdit(mmToInternal(v), "dimension");
+    if (f.fldType === "ComplexText" && f.block) f.block.width = f.geom.w;
     constrainCurrentFieldPositionsInternal([f], { forceFreshTextBounds: true });
     renderAll();
-  }, { min: 0.01 })));
-  appendInspectorItem(wrap, "geometry", fieldRow(t("field.height"), inputNumber(internalToMm(f.geom.h), (v) => {
+  }, { min: 0.01 });
+  appendInspectorItem(wrap, "geometry", fieldRow(t("field.width"), widthInput));
+  const bars = f.barcode?.code128;
+  const barHeight = bars ? (f.barcode.bcH ?? f.geom.h) : f.geom.h;
+  const heightInput = f.barcode?.qr ? inputText(internalToMm(barHeight), () => {}, { disabled: true }) : inputNumber(internalToMm(barHeight), (v) => {
+    const height = normalizeInspectorNumericEdit(mmToInternal(v), "dimension");
+    if (bars && height === barHeight) return;
     pushHistory();
-    f.geom.h = Math.max(1, mmToInternal(v));
+    if (bars) {
+      Object.assign(f.geom, measureCode128Field(f, makePreviewText(f), { ...f.barcode, bcH: height }));
+      f.barcode.bcH = height;
+      if (state.subImage) state.subImage.usedSizeDirty = true;
+    } else {
+      f.geom.h = height;
+    }
+    if (f.fldType === "ComplexText" && f.block) f.block.height = f.geom.h;
     constrainCurrentFieldPositionsInternal([f], { forceFreshTextBounds: true });
     renderAll();
-  }, { min: 0.01 })));
+  }, bars ? { min: 0.01, max: 21474836.47 } : { min: 0.01 });
+  if (geometryInputs) Object.assign(geometryInputs, { xInput, yInput, widthInput, heightInput });
+  appendInspectorItem(wrap, "geometry", fieldRow(t(bars ? "code128.barHeight" : "field.height"), heightInput));
   appendInspectorItem(wrap, "geometry", fieldRow(t("field.rotation"), selectOrientation(f.orientation, (v) => {
     pushHistory();
     f.orientation = v;
+    if (bars) {
+      Object.assign(f.geom, measureCode128Field(f, makePreviewText(f)));
+      if (state.subImage) state.subImage.usedSizeDirty = true;
+    }
     constrainCurrentFieldPositionsInternal([f]);
     renderAll();
-  })));
+  })), { fullWidth: true });
   return wrap;
 }
 
@@ -457,7 +774,7 @@ function applyFixedTextEntryMode(field, nextModeRaw) {
   field.data.textEntryMode = nextMode;
   field.data.hasVarText = nextMode === "user";
   const maxChars = Number(field.data.maxChars);
-  field.data.fixedLen = nextMode === "user" && Number.isSafeInteger(maxChars) && maxChars >= 0;
+  field.data.fixedLen = nextMode === "user" && field.data.maxChars != null && Number.isSafeInteger(maxChars) && maxChars >= 0;
   field.data.defaultValue = currentValue;
   field.calcData = currentValue;
 
@@ -507,11 +824,411 @@ function setEditableTextFieldValue(field, nextValueRaw) {
 
 function synchronizeDependentDataMatrices(sourceName = null) {
   state.fields.forEach((candidate) => {
+    if (sourceName && linkedBarcodeUsesSource(candidate, sourceName)) {
+      synchronizeLinkedBarcodeValue(candidate);
+    }
     const dm = candidate.barcode?.dataMatrix;
     if (!dm) return;
     if (sourceName && !dm.segments.some((segment) => segment.srcField === sourceName)) return;
     synchronizeDataMatrixEditorState(candidate);
   });
+}
+
+function synchronizeLinkedBarcodeValue(field) {
+  if (field.data.hasMultipleDataObjects && !Array.isArray(field.data.code128Segments)) return;
+  const value = makePreviewText(field);
+  if (field.calcData === value) return;
+  field.calcData = field.data.defaultValue = value;
+  if (field.barcode.qr) {
+    if (Number(field.barcode.qr.version) !== 0) return;
+    const art = buildQrArtwork(value, field.barcode);
+    if (!art) return;
+    field.geom.w = field.geom.h = field.barcode.bcH = getQrFieldSizeInternal(field.barcode, art.size);
+  } else Object.assign(field.geom, measureCode128Field(field, value));
+  if (state.subImage) state.subImage.usedSizeDirty = true;
+}
+
+function setSingleBarcodeSource(field, sourceName, value) {
+  if (Array.isArray(field.data.code128Segments)) {
+    const { sourceObjectIndex } = field.data.code128Segments[0];
+    field.data.code128Segments = [{ index: 0, sourceObjectIndex, dataType: sourceName ? 5 : 0,
+      srcField: sourceName || null, defaultValue: value, startChar: null, noOfChars: null, selectMode: null }];
+    field.data.code128StructureDirty = true;
+    field.data.hasMultipleDataObjects = false;
+  }
+  Object.assign(field.data, {
+    dataType: sourceName ? 5 : 0, srcField: sourceName || null,
+    startChar: null, noOfChars: null, selectMode: null, defaultValue: value
+  });
+  field.calcData = value;
+}
+
+function setCode128SourceSegments(field, segments, value) {
+  if (!segments.length) {
+    setSingleBarcodeSource(field, null, value);
+    return;
+  }
+  Object.assign(field.data, {
+    code128Segments: segments.map((segment, index) => ({ ...segment, index })),
+    code128StructureDirty: true,
+    hasMultipleDataObjects: segments.length > 1,
+    dataType: 5, srcField: segments[0].srcField, defaultValue: value
+  });
+  field.calcData = value;
+}
+
+function removeDeletedCode128Sources(field, removed) {
+  const segments = getCode128SourceSegments(field);
+  const remaining = segments.filter(segment => !removed.has(segment.srcField));
+  if (remaining.length === segments.length) return;
+  setCode128SourceSegments(field, remaining, makePreviewText(field));
+  if (remaining.length) synchronizeLinkedBarcodeValue(field);
+}
+
+function beginInspectorSwitchMotion(attribute) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+
+  // The inspector rebuild replaces the switch nodes. Read their visible state first.
+  const readStyle = element => {
+    const { backgroundColor, transform } = getComputedStyle(element);
+    return { backgroundColor, transform };
+  };
+  const parts = [".checkboxField__switch", ".checkboxField__handle"];
+  const previous = Array.from(elPropsPanel.querySelectorAll(`[${attribute}]`)).flatMap(label =>
+    parts.map(part => ({
+      selector: `[${attribute}="${label.getAttribute(attribute)}"] ${part}`,
+      style: readStyle(label.querySelector(part))
+    }))
+  );
+  return () => {
+    for (const { selector, style } of previous) {
+      const element = elPropsPanel.querySelector(selector);
+      if (!element) continue;
+      const nextStyle = readStyle(element);
+      if (style.backgroundColor === nextStyle.backgroundColor && style.transform === nextStyle.transform) continue;
+      element.animate([style, nextStyle], { duration: 160, easing: "cubic-bezier(.2, 0, 0, 1)" });
+    }
+  };
+}
+
+function appendCode128FeatureControls(wrap, field, value, finish) {
+  const { barcode } = field;
+  const code = barcode.code128;
+  const hasBox = Boolean(Number(code.bearerBox));
+  const hasBars = !hasBox && Boolean(Number(code.bearerBars));
+  const hasGauges = Boolean(Number(code.hGauge));
+  const hasDecoration = hasBars || hasBox || hasGauges;
+  const captionVisible = Boolean(Number(code.hr?.displayed));
+  const barHeightWithCaption = getCode128BarHeightWithCaption(field);
+  const features = document.createElement("div");
+  features.className = "inspectorSwitchCard";
+  const caption = document.createElement("div");
+  caption.className = "inspectorSwitchCard";
+  const addSwitch = (card, name, checked, disabled = false) => {
+    const label = inputCheckbox(checked, enabled => {
+      if (disabled || checked === enabled) return;
+
+      const flag = Number(enabled);
+      const nextCode = { ...code };
+      const nextBarcode = { ...barcode, code128: nextCode };
+      const togglesCaption = name === "displayText";
+      if (togglesCaption) {
+        nextCode.hr = { ...code.hr, displayed: flag };
+        nextBarcode.bcH = enabled ? barHeightWithCaption : field.geom.h;
+      } else if (name === "quietMargin") nextBarcode.quietMargin = flag;
+      else nextCode[name] = flag;
+
+      if (name === "bearerBars" && Number(code.bearerBox)) nextCode.bearerBox = 0;
+      if (name === "bearerBox" && Number(code.bearerBars)) nextCode.bearerBars = 0;
+      const changesDecoration = name === "bearerBars" || name === "bearerBox" || name === "hGauge";
+      // Preserve imported quiet margins until a decoration is edited.
+      if (changesDecoration && !Number(nextBarcode.quietMargin ?? 1)) {
+        nextBarcode.quietMargin = 1;
+      }
+
+      const geometry = togglesCaption ? null : measureCode128Field(field, value, nextBarcode);
+      const restoreFocus = input === document.activeElement;
+      const animateSwitches = beginInspectorSwitchMotion("data-code128-feature");
+      pushHistory();
+      field.barcode = nextBarcode;
+      if (geometry) finish(geometry);
+      else renderAll();
+      animateSwitches?.();
+      if (restoreFocus) {
+        elPropsPanel.querySelector(`[data-code128-feature="${name}"] input`)?.focus({ preventScroll: true });
+      }
+    }, { label: t(`code128.${name}`), disabled });
+    label.classList.add("inspectorSwitch");
+    label.dataset.code128Feature = name;
+    const input = label.querySelector("input");
+    input.setAttribute("role", "switch");
+    appendInspectorItem(card, "barcodeFeatures", label, { fullWidth: true });
+  };
+
+  appendInspectorItem(wrap, "barcodeFeatures", caption, { fullWidth: true });
+  addSwitch(caption, "displayText", captionVisible, !captionVisible && barHeightWithCaption === null);
+  const automatic = document.createElement("dl");
+  automatic.className = "code128Automatic";
+  const term = document.createElement("dt");
+  term.textContent = t("code128.checkDigit");
+  const setting = document.createElement("dd");
+  setting.textContent = t("code128.automatic");
+  automatic.appendChild(term);
+  automatic.appendChild(setting);
+  appendInspectorItem(wrap, "barcodeFeatures", automatic, { fullWidth: true });
+  appendInspectorItem(wrap, "barcodeFeatures", features, { fullWidth: true });
+  addSwitch(features, "bearerBars", hasBars, hasBox);
+  addSwitch(features, "bearerBox", hasBox, hasBars);
+  addSwitch(features, "hGauge", hasGauges);
+  addSwitch(features, "quietMargin", hasDecoration || Boolean(Number(barcode.quietMargin ?? 1)), hasDecoration);
+}
+
+function buildQrProps(field) {
+  const wrap = document.createElement("div");
+  wrap.className = "form";
+  const barcode = field.barcode, qr = barcode.qr, data = field.data;
+  const value = makePreviewText(field);
+  const editable = !data.hasMultipleDataObjects && !data.srcField && !data.srcData && !data.encryption &&
+    !data.hasVarText && !data.fixedLen && !data.mask && !data.referenceAttr && !Number(data.parseAttr) && Number(data.dataType) === 0;
+  const commit = (name, next) => {
+    const text = name === "value" ? next : value;
+    const nextBarcode = name === "quietMargin" ? { ...barcode, quietMargin: next }
+      : name === "value" ? barcode : { ...barcode, qr: { ...qr, [name]: next } };
+    const art = text.length && !/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(text) && buildQrArtwork(text, nextBarcode);
+    if (!art) return false;
+
+    pushHistory();
+    field.barcode = nextBarcode;
+    if (name === "value") field.calcData = data.defaultValue = text;
+    const side = getQrFieldSizeInternal(nextBarcode, art.size);
+    if (name === "version" || name === "moduleSize" || name === "quietMargin" || Number(qr.version) === 0) {
+      if (field.geom.w !== side || field.geom.h !== side) {
+        // The QR property page updates its own settings. The barcode Height
+        // property (BcH) is independent and is assigned by canvas Resize.
+        field.geom.w = field.geom.h = side;
+        if (state.subImage) state.subImage.usedSizeDirty = true;
+        constrainCurrentFieldPositionsInternal([field]);
+      }
+    }
+    renderAll();
+    return true;
+  };
+  const focusControl = name => {
+    const selector = `[data-qr-control="${name}"]`;
+    const control = elPropsPanel.querySelector(name === "errorLevel" ? `${selector} input:checked` : selector);
+    if (control?.tagName === "SELECT") enhanceSelectControl(control);
+    (control?._customSelectButton || control)?.focus({ preventScroll: true });
+  };
+  const input = inputText(value, next => {
+    if (!editable || next === value) return;
+    if (!commit("value", next)) {
+      input.setCustomValidity(t("qr.invalid"));
+      input.reportValidity();
+    }
+  }, { readOnly: !editable });
+  input.dataset.qrControl = "value";
+  input.addEventListener("input", () => input.setCustomValidity(""));
+  appendInspectorItem(wrap, "content", fieldRow(t("field.value"), input), { fullWidth: true });
+
+  const addSelect = (name, label, options, current = qr[name]) => {
+    if (!options.some(option => option.value === current)) options.unshift({ value: current, label: String(current) });
+    const select = createMaterialSelect(options, current, selected => {
+      if (Number(selected) === current) return;
+      if (commit(name, Number(selected))) focusControl(name);
+      else {
+        select.value = String(current);
+        syncCustomSelectControl(select);
+        openNotificationModal(t("qr.invalid"), undefined, { onClose: () => focusControl(name) });
+      }
+    }, { navigateOptions: true });
+    select.dataset.qrControl = name;
+    appendInspectorItem(wrap, "barcodeFeatures", fieldRow(t(label), select), { fullWidth: true });
+  };
+  const versions = [{ value: 0, label: t("qr.auto") }];
+  for (let version = 1; version <= 40; version++) {
+    const side = 17 + 4 * version;
+    versions.push({ value: version, label: `${side} × ${side}` });
+  }
+  addSelect("version", "qr.version", versions);
+  const modules = DATA_MATRIX_MODULE_SIZES.map(mm => ({ value: Math.round(mm * 100), label: mm.toFixed(2) }));
+  const selectedModule = getQrModuleMenuValue(qr.moduleSize, getNativeTextRenderResolution().xRes);
+  if (!modules.some(option => option.value === selectedModule)) {
+    modules.push({ value: selectedModule, label: (selectedModule / 100).toFixed(2) });
+    modules.sort((a, b) => a.value - b.value);
+  }
+  addSelect("moduleSize", "qr.moduleSize", modules, selectedModule);
+  const correction = document.createElement("div");
+  correction.className = "snLengthSelector inspectorSegmentedSelector qrCorrectionSelector";
+  correction.dataset.qrControl = "errorLevel";
+  correction.setAttribute("role", "radiogroup");
+  const currentLevel = qr.errorLevel ?? 1;
+  correction.style.setProperty("--inspector-segment-index", currentLevel);
+  ["7%", "15%", "25%", "30%"].forEach((percent, level) => {
+    const segment = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "qrErrorLevel";
+    radio.value = String(level);
+    radio.checked = level === currentLevel;
+    // The mobile inspector enumerates tab stops when trapping focus.
+    radio.tabIndex = radio.checked ? 0 : -1;
+    radio.setAttribute("aria-label", `${"LMQH"[level]} · ${percent}`);
+    radio.addEventListener("change", () => {
+      // A successful edit rebuilds the inspector. Continue from the old
+      // indicator's visible position, including during a rapid second edit.
+      const previousTransform = getComputedStyle(correction, "::before").transform;
+      if (commit("errorLevel", level)) {
+        animateInspectorSegmentSelection(elPropsPanel.querySelector(".qrCorrectionSelector"), previousTransform);
+        focusControl("errorLevel");
+      } else {
+        correction.querySelector(`input[value="${currentLevel}"]`).checked = true;
+        openNotificationModal(t("qr.invalid"), undefined, { onClose: () => focusControl("errorLevel") });
+      }
+    });
+    const label = document.createElement("span");
+    label.textContent = percent;
+    segment.append(radio, label);
+    correction.appendChild(segment);
+  });
+  appendInspectorItem(wrap, "barcodeFeatures", fieldRow(t("qr.correction"), correction), { fullWidth: true });
+  const switches = document.createElement("div");
+  switches.className = "inspectorSwitchCard";
+  appendInspectorItem(wrap, "barcodeFeatures", switches, { fullWidth: true });
+  for (const [name, checked, key] of [
+    ["quietMargin", !!Number(barcode.quietMargin ?? 1), "code128.quietMargin"],
+    ["mirror", !!Number(qr.mirror), "qr.mirror"]
+  ]) {
+    const label = inputCheckbox(checked, enabled => {
+      const animateSwitches = beginInspectorSwitchMotion("data-qr-switch");
+      if (!commit(name, Number(enabled))) {
+        toggle.checked = checked;
+        openNotificationModal(t("qr.invalid"), undefined, { onClose: () => focusControl(name) });
+      } else {
+        animateSwitches?.();
+        focusControl(name);
+      }
+    }, { label: t(key) });
+    label.classList.add("inspectorSwitch");
+    label.dataset.qrSwitch = name;
+    const toggle = label.querySelector("input");
+    toggle.setAttribute("role", "switch");
+    toggle.dataset.qrControl = name;
+    appendInspectorItem(switches, "barcodeFeatures", label, { fullWidth: true });
+  }
+  return wrap;
+}
+
+function measureEditableCode128(field, text, moduleWidth = field.barcode.code128.mag ?? 1000) {
+  const resolution = getNativeTextRenderResolution();
+  const axis = field.orientation === 90 || field.orientation === 270 ? resolution.yRes : resolution.xRes;
+  const nextCode = { ...field.barcode.code128, mag: moduleWidth };
+  const width = measureCode128Width(text, moduleWidth, field.barcode.quietMargin, axis, nextCode);
+  if (!Number.isSafeInteger(width) || width <= 0 || width > 0x7fffffff) return null;
+  return measureCode128Field(field, text, { ...field.barcode, code128: nextCode });
+}
+
+function finishCode128Edit(field, geometry) {
+  Object.assign(field.geom, geometry);
+  if (state.subImage) state.subImage.usedSizeDirty = true;
+  constrainCurrentFieldPositionsInternal([field]);
+  renderAll();
+}
+
+function buildCode128Props(field) {
+  const wrap = document.createElement("div");
+  wrap.className = "form";
+  const data = field.data;
+  const code = field.barcode.code128;
+  const manual = !!Number(code.manualEncoding);
+  const editable = canEditCode128Data(field);
+  const sourceMode = Number(data.dataType) === 5 || !!data.srcField;
+  const value = makePreviewText(field);
+  const mag = code.mag ?? 1000;
+  const finish = geometry => finishCode128Edit(field, geometry);
+
+  if (editable) {
+    const mode = sourceMode ? "source" : "fixed";
+    const modeSelect = createMaterialSelect([
+      { value: "fixed", label: t("code128.literal") },
+      { value: "source", label: t("code128.source") }
+    ], mode, selected => {
+      if (selected === mode) return;
+      pushHistory();
+      if (selected === "source") {
+        data.dataType = 5;
+        openAdvancedEditorModal("code128", field.name);
+        return;
+      }
+      setSingleBarcodeSource(field, null, makePreviewText(field));
+      renderAll();
+    }, { navigateOptions: true });
+    modeSelect.dataset.code128Mode = "1";
+    appendInspectorItem(wrap, "basic", fieldRow(t("field.type"), modeSelect), { fullWidth: true });
+  }
+
+  if (editable && sourceMode) {
+    const action = $("btnOpenDataMatrixEditor").cloneNode(true);
+    action.id = "btnOpenCode128Editor";
+    action.querySelector("img").src = "/resourses/Icons/barcode_24dp.svg";
+    action.querySelector("span").textContent = t("code128.editComposition");
+    action.addEventListener("click", () => openAdvancedEditorModal("code128", field.name));
+    appendInspectorItem(wrap, "content", action, { fullWidth: true });
+  } else {
+    const valueInput = inputText(value, next => {
+      if (!editable || next === value) return;
+      // CIFF XML 1.0 cannot carry these controls in a literal Default value.
+      const geometry = /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(next) ? null : measureEditableCode128(field, next);
+      if (!geometry) {
+        valueInput.setCustomValidity(t("code128.invalid"));
+        valueInput.reportValidity();
+        return;
+      }
+      pushHistory();
+      field.calcData = data.defaultValue = next;
+      if (Array.isArray(data.code128Segments)) data.code128Segments[0].defaultValue = next;
+      finish(geometry);
+    }, { readOnly: !editable });
+    valueInput.dataset.code128Value = "1";
+    if (Number.isInteger(data.maxChars) && data.maxChars > 0) valueInput.maxLength = data.maxChars;
+    valueInput.addEventListener("input", () => valueInput.setCustomValidity(""));
+    appendInspectorItem(wrap, "content", fieldRow(t("field.value"), valueInput), { fullWidth: true });
+  }
+
+  appendCode128FeatureControls(wrap, field, value, finish);
+
+  if (manual) {
+    const note = document.createElement("div");
+    note.className = "note";
+    note.textContent = t("code128.manual");
+    appendInspectorItem(wrap, "content", note, { fullWidth: true });
+    return wrap;
+  }
+  // CLARiSOFT displays one decimal percent. CIFF stores 25.0% as Mag=250.
+  const magnifications = [
+    83, 167, 250, 333, 417, 500, 583, 667, 750, 833, 917, 1000, 1083,
+    1167, 1250, 1333, 1417, 1500, 1583, 1667, 1750, 1833, 1917, 2000, 2083
+  ];
+  if (!magnifications.includes(mag)) {
+    magnifications.push(mag);
+    magnifications.sort((a, b) => a - b);
+  }
+  const magOptions = magnifications.map(value => ({ value, label: (value / 10).toFixed(1) }));
+  const magSelect = createMaterialSelect(magOptions, mag, selected => {
+    const moduleWidth = Number(selected);
+    if (moduleWidth === mag) return;
+    const geometry = measureEditableCode128(field, value, moduleWidth);
+    if (!geometry) {
+      magSelect.value = String(mag);
+      syncCustomSelectControl(magSelect);
+      openNotificationModal(t("code128.invalid"));
+      return;
+    }
+    pushHistory();
+    code.mag = moduleWidth;
+    finish(geometry);
+  });
+  appendInspectorItem(wrap, "geometry", fieldRow(t("code128.magnification"), magSelect));
+  return wrap;
 }
 
 function synchronizeDataMatrixEditorState(field, now = new Date()) {
@@ -539,6 +1256,9 @@ function startCanvasTextFieldValueEditing(field) {
   ).find((input) => input.dataset.fieldName === field.name);
   if (!valueInput || valueInput.disabled || valueInput.readOnly) return false;
 
+  const contentSection = valueInput.closest?.(".inspectorSection");
+  if (contentSection?.classList.contains("is-collapsed")) setInspectorSectionExpanded(contentSection, true);
+
   valueInput.focus({ preventScroll: true });
   valueInput.select();
   return true;
@@ -548,16 +1268,18 @@ function createEditableTextFieldValueInput(field, displayValue) {
   let editSessionStarted = false;
 
   const applyValue = (nextValueRaw) => {
+    const target = state.fieldByName.get(field.name);
+    if (!target) return false;
     const nextValue = String(nextValueRaw ?? "");
-    if (nextValue === String(getStoredTextFieldValue(field))) return false;
+    if (nextValue === String(getStoredTextFieldValue(target))) return false;
 
     if (!editSessionStarted) {
       pushHistory();
       editSessionStarted = true;
     }
 
-    setEditableTextFieldValue(field, nextValue);
-    if (globalThis.glyphFonts?.render) field._nativeTextGeometryDirty = true;
+    setEditableTextFieldValue(target, nextValue);
+    if (globalThis.glyphFonts?.render) target._nativeTextGeometryDirty = true;
     if (state.subImage) state.subImage.usedSizeDirty = true;
     if (typeof schedulePersistActiveTemplateTab === "function") schedulePersistActiveTemplateTab();
     // Keep the inspector DOM intact so focus, caret position and IME
@@ -571,6 +1293,7 @@ function createEditableTextFieldValueInput(field, displayValue) {
     applyValue(nextValue);
     editSessionStarted = false;
   });
+  applyTextValueMaxCharacters(input, field);
   input.addEventListener("input", () => applyValue(input.value));
   input.addEventListener("blur", () => {
     editSessionStarted = false;
@@ -596,65 +1319,66 @@ function buildTextLikeProps(f) {
   appendTextFontControls(wrap, [f]);
 
   const displayValue = getFieldDisplayValue(f);
-  const isDynamicPreviewField = f.fldType === "TimeText" || f.fldType === "DateText" || f.fldType === "OffsetDateText" || f.fldType === "CounterText";
-  const valueInput = isDynamicPreviewField
-    ? inputText(displayValue, () => {}, { readOnly: true })
-    : createEditableTextFieldValueInput(f, displayValue);
+  const model = getInspectorFieldModel(f);
 
-  if (isDynamicPreviewField) {
-    valueInput.dataset.dynamicPreviewValue = "1";
+  if (model.dynamic) {
+    const preview = inputText(displayValue, () => {}, { readOnly: true });
+    preview.classList.add("inspectorPreviewValue");
+    preview.dataset.dynamicPreviewValue = "1";
+    appendInspectorItem(wrap, "content", fieldRow(t("field.value"), preview), { fullWidth: true });
   } else {
+    const valueInput = createEditableTextFieldValueInput(f, displayValue);
     valueInput.dataset.fieldValueInput = "1";
     valueInput.dataset.fieldName = f.name;
+    const valueRow = fieldRow(t("field.value"), valueInput);
+    appendInspectorItem(wrap, "content", valueRow, { fullWidth: true });
+    const valueCount = document.createElement("span");
+    valueCount.className = "fieldValueCharacterCount";
+    const updateValueCount = () => {
+      const count = Array.from(String(valueInput.value ?? "")).length;
+      valueCount.textContent = `(${count})`;
+      valueCount.setAttribute("aria-label", t("field.characterCount", { count }));
+    };
+    valueInput.addEventListener("input", updateValueCount);
+    valueInput.addEventListener("change", updateValueCount);
+    updateValueCount();
+    valueRow.querySelector("label")?.appendChild(valueCount);
   }
-  const valueRow = fieldRow(t("field.value"), valueInput);
-  appendInspectorItem(wrap, "content", valueRow, { fullWidth: true });
-  const valueCount = document.createElement("span");
-  valueCount.className = "fieldValueCharacterCount";
-  const updateValueCount = () => {
-    const count = Array.from(String(valueInput.value ?? "")).length;
-    valueCount.textContent = `(${count})`;
-    valueCount.setAttribute("aria-label", t("field.characterCount", { count }));
-  };
-  valueInput._updateCharacterCount = updateValueCount;
-  valueInput.addEventListener("input", updateValueCount);
-  valueInput.addEventListener("change", updateValueCount);
-  updateValueCount();
-  valueRow.querySelector("label")?.appendChild(valueCount);
 
-  if (f.fldType === "CounterText") {
+  if (model.counter) {
     const counter = f.data.counter ?? {};
-    const noOfChars = Math.max(1, Math.round(parseCounterNumber(counter.noOfChars, 4) ?? 4));
+    const noOfChars = normalizeInspectorNumericEdit(parseCounterNumber(counter.noOfChars, 4) ?? 4, "counterDigits");
     const maxValue = getCounterMaxValue(noOfChars);
 
     appendInspectorItem(wrap, "content", fieldRow(t("counter.digits"), inputNumber(noOfChars, (v) => {
       applyCounterFieldChange(f, (next) => {
-        next.noOfChars = Math.max(1, Math.round(v));
+        next.noOfChars = normalizeInspectorNumericEdit(v, "counterDigits");
       });
     }, { step: 1, integer: true, min: 1 })));
 
     appendInspectorItem(wrap, "content", fieldRow(t("counter.start"), inputNumber(parseCounterNumber(counter.startVal, 1) ?? 1, (v) => {
       applyCounterFieldChange(f, (next) => {
-        next.startVal = String(Math.max(0, Math.round(v)));
+        next.startVal = normalizeInspectorNumericEdit(v, "counterValue");
       });
     }, { step: 1, integer: true, min: 0, max: maxValue })));
 
     appendInspectorItem(wrap, "content", fieldRow(t("counter.end"), inputNumber(parseCounterNumber(counter.endVal, maxValue) ?? maxValue, (v) => {
       applyCounterFieldChange(f, (next) => {
-        next.endVal = String(Math.max(0, Math.round(v)));
+        next.endVal = normalizeInspectorNumericEdit(v, "counterValue");
       });
     }, { step: 1, integer: true, min: 0, max: maxValue })));
 
     appendInspectorItem(wrap, "content", fieldRow(t("counter.step"), inputNumber(parseCounterNumber(counter.stepSize, 1) ?? 1, (v) => {
       applyCounterFieldChange(f, (next) => {
-        next.stepSize = Math.max(1, Math.round(v));
+        next.stepSize = normalizeInspectorNumericEdit(v, "counterStep");
       });
     }, { step: 1, integer: true, min: 1 })));
 
-    const note = document.createElement("div");
-    note.className = "note";
-    note.textContent = t("counter.maxValue", { digits: noOfChars, value: formatCounterValue(maxValue, noOfChars) });
-    appendInspectorItem(wrap, "content", note, { fullWidth: true });
+    const summary = createInspectorSummary([
+      [t("counter.digits"), String(noOfChars)],
+      [t("counter.maxValue"), formatCounterValue(maxValue, noOfChars)]
+    ]);
+    appendInspectorItem(wrap, "content", summary, { fullWidth: true });
 
     appendInspectorItem(wrap, "text", fieldRow(t("field.fontSize"), inputNumber(getEffectiveTextPitch(f, 10), (v) => {
       pushHistory();
@@ -664,7 +1388,7 @@ function buildTextLikeProps(f) {
 
     appendInspectorItem(wrap, "text", fieldRow(t("field.xMag"), inputNumber(f.text.xMag ?? 100, (v) => {
       pushHistory();
-      f.text.xMag = clamp(X_MAG_MIN, X_MAG_MAX, Math.round(v));
+      f.text.xMag = normalizeInspectorNumericEdit(v, "xMag", X_MAG_MIN, X_MAG_MAX);
       if (globalThis.glyphFonts?.render) f._nativeTextGeometryDirty = true;
       refreshFieldCanvasPreview(f);
     }, { step: 1, integer: true, min: X_MAG_MIN, max: X_MAG_MAX, live: true })));
@@ -672,27 +1396,27 @@ function buildTextLikeProps(f) {
     return wrap;
   }
 
-  if (f.fldType === "DateText" || f.fldType === "TimeText" || f.fldType === "OffsetDateText") {
+  if (model.dateTime) {
     let formatInput;
 
-    if (f.fldType === "DateText" || f.fldType === "OffsetDateText") {
-      const dateTypeValue = f.fldType === "OffsetDateText" ? "calculated" : "current";
+    if (model.date) {
+      const dateTypeValue = model.dateType;
       const dateTypeSelect = createMaterialSelect([
         { value: "current", label: t("field.currentDate") },
         { value: "calculated", label: t("field.calculatedDate") }
       ], dateTypeValue, (nextValue) => {
-        const nextType = nextValue === "calculated" ? "OffsetDateText" : "DateText";
-        if (nextType === f.fldType) return;
+        const edit = getInspectorDateTypeEdit(f, nextValue);
+        if (!edit.changed) return;
         pushHistory();
-        f.fldType = nextType;
-        f.data.dataType = guessDataType(nextType);
-        if (nextType === "OffsetDateText") ensureCalculatedDateOffset(f);
+        f.fldType = edit.type;
+        f.data.dataType = guessDataType(edit.type);
+        if (edit.offset) ensureCalculatedDateOffset(f);
         renderAll();
       });
       appendInspectorItem(wrap, "content", fieldRow(t("field.dateType"), dateTypeSelect), { fullWidth: true });
     }
 
-    if (f.fldType === "TimeText") {
+    if (model.time) {
       formatInput = selectStringOptions(getTimeFormatPreset(f.data.defaultValue || ""), TIME_TEXT_FORMATS, (v) => {
         pushHistory();
         f.data.defaultValue = buildTimeTemplateFormat(v, getTimeSeparator(f.data.defaultValue || ""));
@@ -711,9 +1435,9 @@ function buildTextLikeProps(f) {
       );
     }
 
-    appendInspectorItem(wrap, "content", fieldRow(f.fldType === "TimeText" ? t("field.timeFormat") : t("field.dateFormat"), formatInput), { fullWidth: true });
+    appendInspectorItem(wrap, "content", fieldRow(model.time ? t("field.timeFormat") : t("field.dateFormat"), formatInput), { fullWidth: true });
 
-    if (f.fldType === "TimeText") {
+    if (model.time) {
       appendInspectorItem(wrap, "content", fieldRow(t("field.separator"), selectTimeSeparator(getTimeSeparator(f.data.defaultValue || ""), (v) => {
         pushHistory();
         f.data.defaultValue = buildTimeTemplateFormat(getTimeFormatPreset(f.data.defaultValue || ""), v);
@@ -721,7 +1445,7 @@ function buildTextLikeProps(f) {
       })), { fullWidth: true });
     }
 
-    if (f.fldType === "DateText" || f.fldType === "OffsetDateText") {
+    if (model.date) {
       appendInspectorItem(wrap, "content", fieldRow(t("field.separator"), selectDateSeparator(getDateSeparator(f.data.defaultValue || ""), (v) => {
         pushHistory();
         f.data.defaultValue = buildDateTemplateFormat(getDateFormatPreset(f.data.defaultValue || ""), v);
@@ -729,7 +1453,7 @@ function buildTextLikeProps(f) {
       })), { fullWidth: true });
     }
 
-    if (f.fldType === "OffsetDateText") {
+    if (model.offset) {
       appendInspectorItem(wrap, "content", fieldRow(t("field.offset"), selectOffsetName(f.data.offsetRef, (v) => {
         pushHistory();
         f.data.offsetRef = v || null;
@@ -746,7 +1470,7 @@ function buildTextLikeProps(f) {
 
   appendInspectorItem(wrap, "text", fieldRow(t("field.xMag"), inputNumber(f.text.xMag ?? 100, (v) => {
     pushHistory();
-    f.text.xMag = clamp(X_MAG_MIN, X_MAG_MAX, Math.round(v));
+    f.text.xMag = normalizeInspectorNumericEdit(v, "xMag", X_MAG_MIN, X_MAG_MAX);
     if (globalThis.glyphFonts?.render) f._nativeTextGeometryDirty = true;
     refreshFieldCanvasPreview(f);
   }, { step: 1, integer: true, min: X_MAG_MIN, max: X_MAG_MAX, live: true })));
@@ -754,51 +1478,223 @@ function buildTextLikeProps(f) {
   return wrap;
 }
 
+function getFixedDataMatrixSegment(field) {
+  const segments = field.barcode?.dataMatrix?.segments;
+  if (segments?.length !== 1) return null;
+  const [segment] = segments;
+  return Number(segment?.dataType ?? 5) === 0 && !segment.srcField && !segment.offsetRef &&
+    !segment.hasVarText && String(segment.staticAttr) !== "0" && !segment.encryption ? segment : null;
+}
+
+function dataMatrixValueFitsSymbol(value, symbolSize) {
+  return buildDataMatrixPreview({ barcode: { dataMatrix: { symbolSize } } },
+    undefined, tokenizeDataMatrixValue(value)).ok;
+}
+
+function getFixedDataMatrixValueError(value, symbolSize) {
+  // The DataMatrix encoder consumes single-byte characters and CIFF uses XML 1.0.
+  if (!value || /[\x00-\x08\x0b\x0c\x0e-\x1f\u0100-\uffff]/.test(value)) {
+    return t("datamatrix.fixedValueCharacters");
+  }
+  return dataMatrixValueFitsSymbol(value, symbolSize) ? "" : t("datamatrix.fixedValueCapacity", { size: symbolSize });
+}
+
+function finishDataMatrixValueEdit(field, modeChanged = false, now = new Date()) {
+  const { w, h } = field.geom;
+  synchronizeDataMatrixEditorState(field, now);
+  const resized = w !== field.geom.w || h !== field.geom.h;
+  if (resized) {
+    updateDataMatrixBcHFromSettings(field, null, now);
+    constrainCurrentFieldPositionsInternal([field]);
+  }
+  if (modeChanged || resized) renderAll();
+  else refreshCanvasPreviews(now);
+}
+
 function buildBarcodeProps(f) {
   const wrap = document.createElement("div");
   wrap.className = "form";
+  const dm = f.barcode.dataMatrix;
+  const fixedSegment = getFixedDataMatrixSegment(f);
+  const mode = fixedSegment ? "fixed" : "source";
+  const modeSelect = createMaterialSelect([
+    { value: "fixed", label: t("code128.literal") },
+    { value: "source", label: t("code128.source") }
+  ], mode, selected => {
+    if (selected === mode) return;
+    if (selected === "source") {
+      openAdvancedEditorModal("datamatrix", f.name);
+      return;
+    }
+
+    const now = new Date();
+    const value = resolveCiffCalculatedData(f, now, { fieldByName: state.fieldByName }) ?? "";
+    pushHistory();
+    dm.segments = [{ index: 0, sourceObjectIndex: null, dataType: 0, srcField: null, defaultValue: value }];
+    dm.structureDirty = true;
+    dm.appliedProfileId = null;
+    dataMatrixProfileSelections.delete(f);
+    finishDataMatrixValueEdit(f, true, now);
+    focusInspectorBarcodeValue("[data-datamatrix-value]");
+  }, { navigateOptions: true });
+  modeSelect.dataset.datamatrixMode = "1";
+  appendInspectorItem(wrap, "basic", fieldRow(t("field.type"), modeSelect), { fullWidth: true });
+
+  if (fixedSegment) {
+    const valueInput = inputText(fixedSegment.defaultValue, next => {
+      if (next === fixedSegment.defaultValue) return;
+      const error = getFixedDataMatrixValueError(next, dm.symbolSize);
+      if (error) {
+        valueInput.setCustomValidity(error);
+        valueInput.reportValidity();
+        return;
+      }
+      pushHistory();
+      fixedSegment.defaultValue = next;
+      finishDataMatrixValueEdit(f);
+    });
+    valueInput.dataset.datamatrixValue = "1";
+    valueInput.addEventListener("input", () => valueInput.setCustomValidity(""));
+    appendInspectorItem(wrap, "content", fieldRow(t("field.value"), valueInput), { fullWidth: true });
+  }
 
   appendInspectorItem(wrap, "datamatrix", fieldRow(t("datamatrix.quietMargin"), inputNumber(f.barcode.quietMargin ?? 0, (v) => {
-    const nextQuietMargin = Math.max(0, Math.round(v));
+    const nextQuietMargin = normalizeInspectorNumericEdit(v, "quietMargin");
     if (f.barcode.quietMargin === nextQuietMargin) return;
     pushHistory();
     f.barcode.quietMargin = nextQuietMargin;
     syncDataMatrixGeomToModuleSize(f);
     constrainCurrentFieldPositionsInternal([f]);
     renderAll();
-  })));
+  })), { fullWidth: true });
 
-  appendInspectorItem(wrap, "datamatrix", fieldRow(t("datamatrix.symbolSize"), selectSymbolSize(f.barcode.dataMatrix.symbolSize, (v) => {
-    const nextSymbolSize = normalizeDataMatrixSymbolSizeValue(v, "22X22");
-    const nextComposition = getDataMatrixFieldComposition(f, nextSymbolSize);
-    if (!ensureDataMatrixCompositionCompatible(f, nextComposition)) {
-      renderUI();
-      return;
-    }
-    const historySnapshot = snapshotState();
-    if (!applyDataMatrixProfileSettings(f, nextSymbolSize, { notifyOnConflict: false })) {
-      renderUI();
-      return;
-    }
-    pushHistory(false, historySnapshot);
-    constrainCurrentFieldPositionsInternal([f]);
-    renderAll();
-  })));
-
-  appendInspectorItem(wrap, "datamatrix", fieldRow(t("datamatrix.moduleSize"), selectDataMatrixModuleSize(f.barcode.dataMatrix.moduleSize, (v) => {
+  appendInspectorItem(wrap, "datamatrix", fieldRow(t("datamatrix.moduleSize"), selectDataMatrixModuleSize(dm.moduleSize, (v) => {
     pushHistory();
-    f.barcode.dataMatrix.moduleSize = normalizeDataMatrixModuleSizeValue(v);
+    dm.moduleSize = normalizeDataMatrixModuleSizeValue(v);
     syncDataMatrixGeomToModuleSize(f);
     updateDataMatrixBcHFromSettings(f);
     constrainCurrentFieldPositionsInternal([f]);
     renderAll();
   })));
 
+  const symbolSelect = selectSymbolSize(dm.symbolSize, (v) => {
+    const nextSymbolSize = normalizeDataMatrixSymbolSizeValue(v, "22X22");
+    if (fixedSegment) {
+      if (nextSymbolSize === dm.symbolSize) return;
+      if (!dataMatrixValueFitsSymbol(fixedSegment.defaultValue, nextSymbolSize)) {
+        symbolSelect.value = dm.symbolSize;
+        syncCustomSelectControl(symbolSelect);
+        openNotificationModal(t("datamatrix.fixedValueCapacity", { size: nextSymbolSize }));
+        return;
+      }
+      pushHistory();
+      dm.symbolSize = nextSymbolSize;
+      syncDataMatrixGeomToModuleSize(f);
+      updateDataMatrixBcHFromSettings(f);
+    } else {
+      const nextComposition = getDataMatrixFieldComposition(f, nextSymbolSize);
+      if (!ensureDataMatrixCompositionCompatible(f, nextComposition)) {
+        renderUI();
+        return;
+      }
+      const historySnapshot = snapshotState();
+      if (!applyDataMatrixProfileSettings(f, nextSymbolSize, { notifyOnConflict: false })) {
+        renderUI();
+        return;
+      }
+      pushHistory(false, historySnapshot);
+    }
+    constrainCurrentFieldPositionsInternal([f]);
+    renderAll();
+  });
+  appendInspectorItem(wrap, "datamatrix", fieldRow(t("datamatrix.symbolSize"), symbolSelect));
+
   return wrap;
 }
 
+function getDataMatrixProfileLabel(profileId) {
+  const profile = DM_PROFILES[profileId];
+  if (!profile) return "";
+  return profile.labelKey ? t(profile.labelKey, { gtin: profile.partyCode.gtinFieldName }) : profile.symbolSize;
+}
+
+function getDataMatrixProfileErrors(field, profileId) {
+  const dm = field?.barcode?.dataMatrix;
+  const profile = DM_PROFILES[profileId];
+  const errors = validateDmProfile(field, dm?.symbolSize);
+  if (!dm || !profile) return errors;
+  if (dm.symbolSize !== profile.symbolSize) errors.push(t("datamatrix.profileSizeMismatch", { size: profile.symbolSize }));
+  if (profile.partyCode) {
+    const { withBoxCounter, gtinFieldName, withWeight } = profile.partyCode;
+    const recipe = getPartyCodeComposition(withBoxCounter, gtinFieldName, withWeight);
+    if (dm.segments.length !== recipe.requiredSegments.length || recipe.requiredSegments.some((name, index) => dm.segments[index]?.srcField !== name)) {
+      errors.push(t("datamatrix.profileSegmentsMismatch"));
+    }
+    recipe.requiredSegments.forEach((name) => {
+      const helper = state.fieldByName.get(name);
+      const spec = recipe.helperSpecs[name];
+      if (!helper || helper.fldType !== "FixedText" || getTextEntryMode(helper) !== spec.mode
+        || helper.data.maxChars !== spec.maxChars || helper.data.fixedLen !== (spec.mode === "user" && spec.maxChars != null)
+        || (spec.mode === "fixed" && getStoredTextFieldValue(helper) !== spec.defaultValue)) {
+        errors.push(t("datamatrix.profileFieldMismatch", { name }));
+      }
+    });
+  }
+  return [...new Set(errors)];
+}
+
+function getDataMatrixAppliedProfileId(field) {
+  const dm = field?.barcode?.dataMatrix;
+  if (!dm) return "";
+  if (DM_PROFILES[dm.appliedProfileId]) return dm.appliedProfileId;
+  // CIFF has no Glyph profile identifier. Recognize matching saved recipes
+  // without adding private tags or changing imported fields.
+  const candidates = Object.entries(DM_PROFILES).filter(([, profile]) => profile.symbolSize === dm.symbolSize);
+  candidates.sort(([, a], [, b]) => Number(Boolean(b.partyCode)) - Number(Boolean(a.partyCode)));
+  return candidates.find(([id]) => getDataMatrixProfileErrors(field, id).length === 0)?.[0] || "";
+}
+
+function getDataMatrixProfileOptions() {
+  return [
+    { value: "", label: t("common.none") },
+    ...Object.entries(DM_PROFILES).map(([value, profile]) => ({
+      value,
+      label: getDataMatrixProfileLabel(value),
+      groupLabel: profile.partyCode
+        ? t("datamatrix.profilePartyGroup", { gtin: profile.partyCode.gtinFieldName })
+        : t("datamatrix.profileDimensions")
+    }))
+  ];
+}
+
+function getDataMatrixSegmentEditPlan(count, action, index = -1, value = undefined) {
+  const order = Array.from({ length: count }, (_, i) => i);
+  if (action === "add") return { append: { index: count, srcField: null, defaultValue: "", dataType: 5 } };
+  if (action === "del") { order.splice(index, 1); return { order }; }
+  if (action === "up" && index > 0 && index < count) { [order[index - 1], order[index]] = [order[index], order[index - 1]]; return { order }; }
+  if (action === "down" && index >= 0 && index < count - 1) { [order[index + 1], order[index]] = [order[index], order[index + 1]]; return { order }; }
+  if (action === "source") return { patch: { srcField: value || null } };
+  if (action === "default") return { patch: { defaultValue: value } };
+  return {};
+}
+
+function applyDataMatrixSegmentEdit(dm, action, index = -1, value = undefined, segment = null) {
+  const plan = getDataMatrixSegmentEditPlan(dm.segments.length, action, index, value);
+  if (plan.append) dm.segments.push(plan.append);
+  if (plan.order) {
+    const ordered = plan.order.map(index => dm.segments[index]);
+    ordered.forEach((segment, index) => { dm.segments[index] = segment; });
+    dm.segments.length = ordered.length;
+  }
+  if (plan.patch) Object.assign(segment || dm.segments[index], plan.patch);
+}
+
+// A pending profile choice belongs to the UI, not to the serialized CIFF model.
+const dataMatrixProfileSelections = new WeakMap();
+
 function buildDataMatrixPanel(f) {
   const dm = f.barcode.dataMatrix;
+  const appliedProfileId = getDataMatrixAppliedProfileId(f);
   const wrap = document.createElement("div");
   wrap.className = "dmEditor";
 
@@ -810,30 +1706,32 @@ function buildDataMatrixPanel(f) {
   const profileRow = document.createElement("div");
   profileRow.className = "dmEditor__profileRow";
 
-  const profileSelect = createMaterialSelect([
-    { value: "", label: t("common.none") },
-    { value: "22X22", label: "22X22" },
-    { value: "36X36", label: "36X36" }
-  ], "", () => {});
+  const selectedProfileId = dataMatrixProfileSelections.has(f) ? dataMatrixProfileSelections.get(f) : appliedProfileId;
+  const profileSelect = createMaterialSelect(getDataMatrixProfileOptions(), selectedProfileId, (value) => {
+    dataMatrixProfileSelections.set(f, value);
+  });
   profileSelect.setAttribute("aria-label", t("datamatrix.profile"));
   profileRow.appendChild(profileSelect);
 
-  const applyBtn = createPanelActionButton("md-filled-tonal-button", t("datamatrix.applyProfile"), () => {
+  const applyBtn = createPanelActionButton("md-filled-tonal-button", t("datamatrix.applyShort"), () => {
     const p = profileSelect.value;
     if (!p) return;
-    if (!ensureDataMatrixCompositionCompatible(f, getDataMatrixFieldComposition(f, p))) return;
     const historySnapshot = snapshotState();
-    if (!applyDataMatrixProfileSettings(f, p, { notifyOnConflict: false })) return;
+    if (!applyDataMatrixProfileSettings(f, p)) return;
+    dm.appliedProfileId = p;
+    dataMatrixProfileSelections.delete(f);
     pushHistory(false, historySnapshot);
     constrainCurrentFieldPositionsInternal([f]);
     renderAll();
   });
+  applyBtn.classList.add("dmEditor__applyButton");
+  applyBtn.setAttribute("aria-label", t("datamatrix.applyProfile"));
   profileRow.appendChild(applyBtn);
   profileSection.appendChild(profileTitle);
   profileSection.appendChild(profileRow);
   wrap.appendChild(profileSection);
 
-  const val = validateDmProfile(f, dm.symbolSize);
+  const val = getDataMatrixProfileErrors(f, appliedProfileId);
   const status = document.createElement("div");
   status.className = `dmValidationStatus dmValidationStatus--${val.length ? "error" : "ok"}`;
   status.setAttribute("role", "status");
@@ -843,11 +1741,92 @@ function buildDataMatrixPanel(f) {
   statusIcon.textContent = val.length ? "!" : "";
   const vbody = document.createElement("div");
   vbody.className = "dmValidationStatus__message";
-  vbody.textContent = val.length ? val.join("\n") : t("datamatrix.validationOk");
+  const profileLabel = getDataMatrixProfileLabel(appliedProfileId);
+  vbody.textContent = appliedProfileId
+    ? [t(val.length ? "datamatrix.validationProfileMismatch" : "datamatrix.validationProfileOk", { profile: profileLabel }), ...val].join("\n")
+    : val.length ? val.join("\n") : t("datamatrix.validationOk");
   status.appendChild(statusIcon);
   status.appendChild(vbody);
-  wrap.appendChild(status);
+  profileSection.appendChild(status);
 
+  wrap.appendChild(buildBarcodeSegmentPanel(dm.segments, {
+    sourceFields: state.fields,
+    edit(action, index, value, segment) {
+      pushHistory();
+      applyDataMatrixSegmentEdit(dm, action, index, value, segment);
+      if (action === "source" && value && Number(segment.dataType) === 0) segment.dataType = 5;
+      if (action !== "source" && action !== "default") normalizeDmSegments(dm);
+      if (action !== "default") dm.structureDirty = true;
+      synchronizeDataMatrixEditorState(f);
+      if (action === "default") refreshCanvasPreviews();
+      else renderAll();
+    }
+  }));
+  return wrap;
+}
+
+function focusBarcodeSegmentSource(index) {
+  const select = elDmPanel.querySelector(".dmSegments__list")?.children[index]?.querySelector("select");
+  if (select) {
+    enhanceSelectControl(select);
+    select._customSelectButton?.focus({ preventScroll: true });
+  } else elDmPanel.querySelector(".dmSegments__addButton")?.focus({ preventScroll: true });
+}
+
+function buildCode128CompositionPanel(field, editor) {
+  const wrap = document.createElement("div");
+  wrap.className = "dmEditor";
+  const segments = getCode128SourceSegments(field);
+  const sourceFields = state.fields.filter(candidate =>
+    candidate !== field && ["FixedText", "CounterText", "DateText", "TimeText", "OffsetDateText"].includes(candidate.fldType));
+  const now = new Date();
+  const getValue = segment => {
+    const source = state.fieldByName.get(segment.srcField);
+    return source ? selectCiffSourceFieldData(makePreviewText(source, now), segment) : segment.defaultValue;
+  };
+  const draft = editor.draft ? { index: segments.length, srcField: null, sourceObjectIndex: null, dataType: 5, defaultValue: "" } : null;
+  wrap.appendChild(buildBarcodeSegmentPanel(draft ? [...segments, draft] : segments, {
+    sourceFields, getValue, draft, canAdd: sourceFields.length > 0 && !draft,
+    edit(action, index, value) {
+      if (action === "add" || (action === "del" && index === draft?.index)) {
+        editor.draft = action === "add";
+        renderAll();
+        return;
+      }
+      const plan = getDataMatrixSegmentEditPlan(segments.length, action, index, value);
+      const next = plan.order ? plan.order.map(position => segments[position]) : segments.slice();
+      if (action === "source") {
+        const previous = segments[index] ?? draft;
+        if (!value || previous.srcField === value || !sourceFields.some(source => source.name === value)) return false;
+        next[index] = { ...previous, ...plan.patch, startChar: null, noOfChars: null, selectMode: null };
+      }
+      const ordered = next.map((segment, position) => ({ ...segment, index: position }));
+      const preview = ordered.length
+        ? makePreviewText({ ...field, data: { ...field.data, code128Segments: ordered } }, now)
+        : makePreviewText(field, now);
+      const geometry = measureEditableCode128(field, preview);
+      if (!geometry) {
+        openNotificationModal(t("code128.invalid"), undefined, { onClose: () => focusBarcodeSegmentSource(index) });
+        return false;
+      }
+      pushHistory();
+      if (action === "source" && index === draft?.index) editor.draft = false;
+      if (ordered.length === 1 && !Array.isArray(field.data.code128Segments)) {
+        setSingleBarcodeSource(field, ordered[0].srcField, preview);
+      } else setCode128SourceSegments(field, ordered, preview);
+      finishCode128Edit(field, geometry);
+    }
+  }));
+  if (!sourceFields.length && !segments.length) {
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.textContent = t("code128.noSources");
+    wrap.appendChild(empty);
+  }
+  return wrap;
+}
+
+function buildBarcodeSegmentPanel(segments, { sourceFields, edit, getValue, draft, canAdd = true }) {
   const segSection = document.createElement("section");
   segSection.className = "dmSegments";
 
@@ -855,18 +1834,23 @@ function buildDataMatrixPanel(f) {
   segHead.className = "dmSegments__header";
   const segTitle = document.createElement("h3");
   segTitle.className = "dmEditor__sectionTitle";
-  segTitle.textContent = t("datamatrix.segments");
-  const segCount = document.createElement("span");
-  segCount.className = "dmSegments__count";
-  segCount.textContent = String(dm.segments.length);
-  const segAddBtn = createPanelActionButton("md-filled-tonal-button", t("datamatrix.addSegment"), () => {
-    pushHistory();
-    dm.segments.push({ index: dm.segments.length, srcField: null, defaultValue: "", dataType: 5 });
-    normalizeDmSegments(dm);
-    dm.structureDirty = true;
-    synchronizeDataMatrixEditorState(f);
-    renderAll();
+  segTitle.textContent = `${t("datamatrix.segments")} (${segments.length})`;
+  segTitle.setAttribute("aria-live", "polite");
+  const segAddBtn = createPanelActionButton("md-filled-tonal-button", t("datamatrix.addShort"), () => {
+    edit("add");
+    const segmentList = elDmPanel.querySelector(".dmSegments__list");
+    if (segmentList) {
+      if (getValue) focusBarcodeSegmentSource(segmentList.children.length - 1);
+      else segmentList.querySelector(".dmSegmentItem:last-child .dmSegmentItem__defaultInput")?.focus({ preventScroll: true });
+      segmentList.scrollTo({
+        top: segmentList.scrollHeight,
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+      });
+    }
   });
+  segAddBtn.classList.add("dmSegments__addButton");
+  segAddBtn.setAttribute("aria-label", t("datamatrix.addSegment"));
+  if (!canAdd) segAddBtn.disabled = true;
   const addIcon = document.createElement("img");
   addIcon.className = "iconButton__icon";
   addIcon.src = "./resourses/Icons/add_24dp.svg";
@@ -874,14 +1858,13 @@ function buildDataMatrixPanel(f) {
   addIcon.setAttribute("aria-hidden", "true");
   segAddBtn.prepend(addIcon);
   segHead.appendChild(segTitle);
-  segHead.appendChild(segCount);
   segHead.appendChild(segAddBtn);
   segSection.appendChild(segHead);
 
   const segWrap = document.createElement("div");
   segWrap.className = "dmSegments__list";
 
-  dm.segments.forEach((s, idx) => {
+  segments.forEach((s, idx) => {
     const row = document.createElement("div");
     row.className = "dmSegmentItem";
     row.innerHTML = `
@@ -896,7 +1879,7 @@ function buildDataMatrixPanel(f) {
               <img class="topbarAction__icon" src="./resourses/Icons/arrow_downward_24dp.svg" alt="" aria-hidden="true"/>
             </button>
           </div>
-          <button class="btn btn--danger dmSegmentItem__action" type="button" data-act="del">
+          <button class="btn btn--ghost dmSegmentItem__action" type="button" data-act="del">
             <img class="topbarAction__icon" src="./resourses/Icons/delete_24dp.svg" alt="" aria-hidden="true"/>
           </button>
         </div>
@@ -906,30 +1889,28 @@ function buildDataMatrixPanel(f) {
     const grid = document.createElement("div");
     grid.className = "dmSegmentItem__grid";
 
-    const srcSel = createMaterialSelect(
-      [{ value: "", label: t("common.none") }, ...state.fields.map((ff) => ({ value: ff.name, label: ff.name }))],
-      s.srcField ?? "",
-      (nextValue) => {
-        pushHistory();
-        s.srcField = nextValue || null;
-        dm.structureDirty = true;
-        synchronizeDataMatrixEditorState(f);
-        renderAll();
-      }
-    );
+    const sourceOptions = sourceFields.map(field => ({ value: field.name, label: field.name }));
+    if (!getValue || !s.srcField) {
+      sourceOptions.unshift({ value: "", label: t(getValue ? "code128.chooseSource" : "common.none") });
+    } else if (!sourceOptions.some(option => option.value === s.srcField)) {
+      sourceOptions.push({ value: s.srcField, label: s.srcField });
+    }
+    const srcSel = createMaterialSelect(sourceOptions, s.srcField ?? "", nextValue => {
+      if (edit("source", idx, nextValue, s) === false) {
+        srcSel.value = s.srcField ?? "";
+        syncCustomSelectControl(srcSel);
+      } else if (getValue) focusBarcodeSegmentSource(idx);
+    }, getValue ? { navigateOptions: true } : undefined);
+    const defInp = inputText((getValue ? getValue(s) : s.defaultValue) || "",
+      nextValue => { if (!getValue) edit("default", idx, nextValue, s); }, { readOnly: Boolean(getValue) });
+    const sourceLabel = getValue ? t("code128.source") : "SrcFieldName";
+    const valueLabel = getValue ? t("field.value") : "Default";
 
-    const defInp = inputText(s.defaultValue || "", (nextValue) => {
-      pushHistory();
-      s.defaultValue = nextValue;
-      synchronizeDataMatrixEditorState(f);
-      refreshCanvasPreviews();
-    });
-
-    srcSel.setAttribute("aria-label", `SrcFieldName #${idx}`);
-    defInp.setAttribute("aria-label", `Default #${idx}`);
+    srcSel.setAttribute("aria-label", `${sourceLabel} #${idx}`);
+    defInp.setAttribute("aria-label", `${valueLabel} #${idx}`);
     defInp.classList.add("dmSegmentItem__defaultInput");
-    grid.appendChild(labeledMini("SrcFieldName", srcSel));
-    grid.appendChild(labeledMini("Default", defInp));
+    grid.appendChild(labeledMini(sourceLabel, srcSel));
+    grid.appendChild(labeledMini(valueLabel, defInp));
     row.appendChild(grid);
 
     row.querySelectorAll("button[data-act]").forEach((b) => {
@@ -939,18 +1920,30 @@ function buildDataMatrixPanel(f) {
         del: "datamatrix.deleteSegment"
       };
       b.setAttribute("aria-label", t(actionLabels[b.dataset.act]));
-      b.disabled = (b.dataset.act === "up" && idx === 0) ||
-        (b.dataset.act === "down" && idx === dm.segments.length - 1);
+      b.disabled = (b.dataset.act === "up" && (idx === 0 || s === draft)) ||
+        (b.dataset.act === "down" && idx >= segments.length - (draft ? 2 : 1));
       b.addEventListener("click", () => {
         const act = b.dataset.act;
-        pushHistory();
-        if (act === "del") dm.segments.splice(idx, 1);
-        if (act === "up" && idx > 0) [dm.segments[idx - 1], dm.segments[idx]] = [dm.segments[idx], dm.segments[idx - 1]];
-        if (act === "down" && idx < dm.segments.length - 1) [dm.segments[idx + 1], dm.segments[idx]] = [dm.segments[idx], dm.segments[idx + 1]];
-        normalizeDmSegments(dm);
-        dm.structureDirty = true;
-        synchronizeDataMatrixEditorState(f);
-        renderAll();
+        if (edit(act, idx) === false) return;
+        if (act === "up" || act === "down") {
+          const segmentList = elDmPanel.querySelector(".dmSegments__list");
+          const movedRow = segmentList?.children[idx + (act === "up" ? -1 : 1)];
+          if (movedRow) {
+            movedRow.querySelector(`[data-act="${act}"]`)?.focus({ preventScroll: true });
+            const listBounds = segmentList.getBoundingClientRect();
+            const rowBounds = movedRow.getBoundingClientRect();
+            let offset = 0;
+            if (rowBounds.top < listBounds.top + 4 || rowBounds.height > segmentList.clientHeight - 8) {
+              offset = rowBounds.top - listBounds.top - 4;
+            } else if (rowBounds.bottom > listBounds.top + segmentList.clientHeight - 4) {
+              offset = rowBounds.bottom - listBounds.top - segmentList.clientHeight + 4;
+            }
+            if (offset) segmentList.scrollTo({
+              top: segmentList.scrollTop + offset,
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+            });
+          }
+        } else if (getValue) focusBarcodeSegmentSource(Math.min(idx, segments.length - 2));
       });
     });
 
@@ -958,9 +1951,7 @@ function buildDataMatrixPanel(f) {
   });
 
   segSection.appendChild(segWrap);
-  wrap.appendChild(segSection);
-
-  return wrap;
+  return segSection;
 }
 
 function renderHiddenEditor() {
@@ -996,11 +1987,12 @@ function renderHiddenEditor() {
     title.textContent = f.name;
     const meta = document.createElement("div");
     meta.className = "hiddenFieldItem__meta";
-    meta.textContent = `${getFieldSubtypeLabel(f)} · Displayed=0`;
+    meta.textContent = getFieldListPresentation(f).label;
+    meta.title = getFieldSubtypeLabel(f);
     info.appendChild(title);
     info.appendChild(meta);
 
-    const selectBtn = createPanelActionButton("md-text-button", t("common.select"), () => {
+    const selectBtn = createPanelActionButton("md-filled-tonal-button", t("common.select"), () => {
       selectField(f.name);
       renderAll();
     });
@@ -1010,12 +2002,14 @@ function renderHiddenEditor() {
     head.appendChild(info);
     head.appendChild(selectBtn);
 
-    const inpVal = inputText(getStoredTextFieldValue(f), (nextValue) => {
+    const graphic = typeof isGraphicField === "function" && isGraphicField(f);
+    const inpVal = graphic ? inputText(t("tool.image"), () => {}, { readOnly: true }) : inputText(getStoredTextFieldValue(f), (nextValue) => {
       pushHistory();
       setEditableTextFieldValue(f, nextValue);
       refreshCanvasPreviews();
     });
 
+    if (f.fldType === "FixedText") applyTextValueMaxCharacters(inpVal, f);
     inpVal.setAttribute("aria-label", `${t("field.value")}: ${f.name}`);
     const value = labeledMini(t("field.value"), inpVal);
     value.classList.add("hiddenFieldItem__value");
@@ -1063,9 +2057,12 @@ function renderOffsetsEditor() {
     return;
   }
 
+  const linkedOffsetName = state.fieldByName.get(offsetsEditorFieldName)?.data?.offsetRef;
+  const linkedOffset = linkedOffsetName ? state.dateOffsets.find((offset) => offset.name === linkedOffsetName) : null;
   state.dateOffsets.forEach((o, idx) => {
     const item = document.createElement("div");
     item.className = "dateOffsetItem";
+    if (o === linkedOffset) item.setAttribute("aria-current", "true");
 
     const head = document.createElement("div");
     head.className = "dateOffsetItem__header";
@@ -1090,7 +2087,7 @@ function renderOffsetsEditor() {
       renderSelectionPanels();
       refreshCanvasPreviews();
     });
-    delBtn.classList.add("btn--danger", "dateOffsetItem__delete");
+    delBtn.classList.add("dateOffsetItem__delete");
     delBtn.setAttribute("aria-label", `${t("offsets.delete")}: ${o.name}`);
     const deleteIcon = document.createElement("img");
     deleteIcon.className = "iconButton__icon";
@@ -1246,6 +2243,13 @@ function renameField(field, nextNameRaw, input = null) {
   }
 
   state.fields.forEach(f => {
+    if (Array.isArray(f.data.code128Segments)) {
+      for (const segment of f.data.code128Segments) {
+        if (segment.srcField === prevName) segment.srcField = nextName;
+      }
+    }
+    if ((f.barcode?.code128 || f.barcode?.qr) && f.data.srcField === prevName &&
+        (!f.data.hasMultipleDataObjects || Array.isArray(f.data.code128Segments))) f.data.srcField = nextName;
     const dm = f.barcode?.dataMatrix;
     if (!dm) return;
     dm.segments.forEach(s => {
@@ -1349,6 +2353,14 @@ function deleteSelected() {
   pushHistory();
 
   const removed = new Set(names);
+  for (const field of state.fields) {
+    if (removed.has(field.name)) continue;
+    if (Array.isArray(field.data.code128Segments)) {
+      removeDeletedCode128Sources(field, removed);
+    } else if ((field.barcode?.code128 || field.barcode?.qr) && !field.data.hasMultipleDataObjects && removed.has(field.data.srcField)) {
+      setSingleBarcodeSource(field, null, makePreviewText(field));
+    }
+  }
   state.fields = state.fields.filter((field) => !removed.has(field.name));
   names.forEach((name) => state.fieldByName.delete(name));
 
@@ -1379,6 +2391,7 @@ const FIELD_CATALOG = {
   GTIN: { id: "gtin", name: "GTIN", value: "00000000000000", mode: "user", maxChars: 14, printed: false },
   GTIN2: { id: "gtin2", name: "GTIN2", value: "00000000000000", mode: "user", maxChars: 14, printed: false },
   BOX_COUNTER: { id: "box_counter", name: "BOX_COUNTER", value: "00000", mode: "user", maxChars: 5, printed: false },
+  WEIGHT: { id: "weight", name: "WEIGHT", value: "000000", mode: "user", maxChars: 6, printed: false },
   KRIPTO: { id: "kripto", name: "KRIPTO", value: "0000", mode: "user", maxChars: 4, printed: false },
   KRIPTO2: { id: "kripto2", name: "KRIPTO2", value: "0".repeat(44), mode: "user", maxChars: 44, printed: false },
   SN: { id: "sn", name: "SN", values: ["000000", "0000000000000"], mode: "user", maxChars: null, printed: false },
@@ -1406,20 +2419,52 @@ function getTextFieldPresetValueControl(presetId) {
 }
 
 function getSelectedTextFieldPresets() {
-  return getTextFieldPresetCheckboxes()
+  const selectedIds = new Set(getTextFieldPresetCheckboxes()
     .filter((checkbox) => checkbox.checked && !checkbox.disabled)
-    .map((checkbox) => TEXT_FIELD_PRESETS.find((preset) => preset.id === checkbox.dataset.textPreset))
-    .filter(Boolean);
+    .map((checkbox) => checkbox.dataset.textPreset));
+  // Group presentation must not change the existing placement order.
+  return TEXT_FIELD_PRESETS.filter((preset) => selectedIds.has(preset.id));
 }
 
 function setTextFieldPresetError(message = "") {
   if (elTextFieldPresetError) elTextFieldPresetError.textContent = message;
 }
 
+function cancelTextFieldModalResize() {
+  const card = elTextFieldModal?.querySelector(".modal__card--text-field");
+  card?.getAnimations().filter((animation) => animation.id === "text-field-mode-resize")
+    .forEach((animation) => animation.cancel());
+}
+
+function beginTextFieldModalResize() {
+  const card = elTextFieldModal?.querySelector(".modal__card--text-field");
+  if (!card || elTextFieldModal.classList.contains("hidden") || typeof card.animate !== "function") return () => {};
+  // Read the current visible height before cancelling a rapid mode reversal.
+  const previousHeight = card.getBoundingClientRect().height;
+  cancelTextFieldModalResize();
+  if (!previousHeight || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return () => {};
+  return () => {
+    const nextHeight = card.getBoundingClientRect().height;
+    if (Math.abs(nextHeight - previousHeight) < 0.5) return;
+    const animation = card.animate(
+      [{ height: `${previousHeight}px` }, { height: `${nextHeight}px` }],
+      { duration: 200, easing: "ease" }
+    );
+    animation.id = "text-field-mode-resize";
+  };
+}
+
 function syncTextFieldModalControls() {
   if (!elTextFieldModal) return;
   const presetMode = !!elTextFieldModePresets?.checked;
-  elTextFieldPresetList?.classList.toggle("is-inactive", !presetMode);
+  const modeChanged = elTextFieldPresetList && elTextFieldPresetList.hidden === presetMode;
+  const finishResize = modeChanged ? beginTextFieldModalResize() : () => {};
+  if (elTextFieldPresetList) elTextFieldPresetList.hidden = !presetMode;
+  const fixedHint = $("textFieldModeFixedDescription");
+  if (fixedHint) fixedHint.hidden = presetMode;
+  [elTextFieldModeFixed, elTextFieldModePresets].forEach((input) => {
+    input?.closest(".textFieldMode")?.classList.toggle("fieldFilter__button--active", !!input.checked);
+  });
 
   TEXT_FIELD_PRESETS.forEach((preset) => {
     const checkbox = elTextFieldModal.querySelector(`[data-text-preset="${preset.id}"]`);
@@ -1432,37 +2477,41 @@ function syncTextFieldModalControls() {
       if (alreadyExists) checkbox.checked = false;
     }
     row?.classList.toggle("is-disabled", alreadyExists);
-    if (status) status.textContent = alreadyExists ? t("dialog.textField.alreadyExists") : "";
+    row?.setAttribute("aria-disabled", String(alreadyExists));
+    if (status) status.textContent = alreadyExists ? t("dialog.textField.alreadyAdded") : "";
 
     const valueControl = getTextFieldPresetValueControl(preset.id);
     if (valueControl) {
-      valueControl.disabled = alreadyExists || !presetMode || !checkbox?.checked;
+      const showVariant = presetMode && !!checkbox?.checked && !alreadyExists;
+      const variantRow = elTextFieldModal.querySelector(`[data-text-preset-variant="${preset.id}"]`);
+      if (variantRow) variantRow.hidden = !showVariant;
+      if (!showVariant && valueControl._customSelectRoot?.classList.contains("is-open")) closeCustomSelect();
+      valueControl.disabled = !showVariant;
+      valueControl.required = showVariant;
+      valueControl.setAttribute("aria-label", t("dialog.textField.valueFor", { name: preset.name }));
       if (typeof syncCustomSelectControl === "function") syncCustomSelectControl(valueControl);
+      valueControl._customSelectButton?.setAttribute("aria-required", String(showVariant));
+      const preview = elTextFieldModal.querySelector(`[data-text-preset-preview="${preset.id}"]`);
+      if (preview) {
+        const value = valueControl.value || preset.values.join(" / ");
+        preview.textContent = value;
+        preview.title = value;
+      }
     }
   });
 
-  if (!presetMode) {
-    setTextFieldPresetError();
-    if (elBtnConfirmTextField) elBtnConfirmTextField.disabled = false;
-    return;
-  }
-
   const selected = getSelectedTextFieldPresets();
-  if (!selected.length) {
-    setTextFieldPresetError(t("dialog.textField.selectionRequired"));
-    if (elBtnConfirmTextField) elBtnConfirmTextField.disabled = true;
-    return;
+  const counter = $("textFieldSelectionCount");
+  if (counter) {
+    counter.hidden = !presetMode;
+    counter.textContent = t("dialog.textField.selectedCount", { count: selected.length });
   }
-
   const missingVariant = selected.find((preset) => preset.values && !getTextFieldPresetValueControl(preset.id)?.value);
-  if (missingVariant) {
-    setTextFieldPresetError(t("dialog.textField.variantRequired", { name: missingVariant.name }));
-    if (elBtnConfirmTextField) elBtnConfirmTextField.disabled = true;
-    return;
-  }
-
+  // No selection or a pending variant is a normal, incomplete choice. The
+  // count, select placeholder and disabled Add button already explain it.
   setTextFieldPresetError();
-  if (elBtnConfirmTextField) elBtnConfirmTextField.disabled = false;
+  if (elBtnConfirmTextField) elBtnConfirmTextField.disabled = presetMode && (!selected.length || !!missingVariant);
+  finishResize();
 }
 
 function openTextFieldModal() {
@@ -1483,6 +2532,7 @@ function openTextFieldModal() {
     if (valueControl) valueControl.value = "";
   });
 
+  if (elTextFieldPresetList) elTextFieldPresetList.scrollTop = 0;
   syncTextFieldModalControls();
   elTextFieldModal.classList.remove("hidden");
   elTextFieldModal.setAttribute("aria-hidden", "false");
@@ -1492,6 +2542,8 @@ function openTextFieldModal() {
 
 function closeTextFieldModal() {
   if (!elTextFieldModal) return;
+  cancelTextFieldModalResize();
+  if (elTextFieldModal.querySelector(".customSelect.is-open")) closeCustomSelect();
   elTextFieldModal.classList.add("hidden");
   elTextFieldModal.setAttribute("aria-hidden", "true");
   document.body.classList.remove("modal-open");
@@ -1502,6 +2554,8 @@ function resolveTextFieldPresetValue(preset) {
   if (!preset?.values) return String(preset?.value ?? "");
   return String(getTextFieldPresetValueControl(preset.id)?.value ?? "");
 }
+
+const DEFAULT_FIXED_TEXT = "DefaultText";
 
 function createBaseField(config = {}) {
   const fldType = config.fldType || "FixedText";
@@ -1701,6 +2755,16 @@ function openDataMatrixModal() {
     elNewDataMatrixSymbolSize.value = "";
     syncCustomSelectControl(elNewDataMatrixSymbolSize);
   }
+  if (elNewDataMatrixModuleSize) {
+    populateMaterialSelect(
+      elNewDataMatrixModuleSize,
+      DATA_MATRIX_MODULE_SIZES.map((value) => {
+        const formatted = formatDataMatrixModuleSize(value);
+        return { value: formatted, label: formatted };
+      }),
+      "0.50"
+    );
+  }
   if (elNewDataMatrixSnValue) {
     elNewDataMatrixSnValue.value = "000000";
   }
@@ -1708,11 +2772,12 @@ function openDataMatrixModal() {
   elDataMatrixModal.classList.remove("hidden");
   elDataMatrixModal.setAttribute("aria-hidden", "false");
   document.body.classList.add("modal-open");
-  window.setTimeout(() => elNewDataMatrixSymbolSize?._customSelectButton?.focus(), 0);
+  elDataMatrixModal.querySelector(".modal__card")?.focus({ preventScroll: true });
 }
 
 function closeDataMatrixModal() {
   if (!elDataMatrixModal) return;
+  if (activeCustomSelect?.selectEl?.closest("#dataMatrixModal")) closeCustomSelect();
   elDataMatrixModal.classList.add("hidden");
   elDataMatrixModal.setAttribute("aria-hidden", "true");
   document.body.classList.remove("modal-open");
@@ -1722,6 +2787,7 @@ function closeDataMatrixModal() {
 function confirmDataMatrixModal() {
   const symbolSize = elNewDataMatrixSymbolSize?.value ?? "";
   const snValue = elNewDataMatrixSnValue?.value ?? "";
+  const moduleSize = normalizeDataMatrixModuleSizeValue(elNewDataMatrixModuleSize?.value);
   if (!symbolSize || !snValue) {
     setDataMatrixModalError(t("dialog.dataMatrix.selectionRequired"));
     return;
@@ -1731,7 +2797,7 @@ function confirmDataMatrixModal() {
   beginCanvasPlacement({
     kind: "field",
     fldType: "Barcode",
-    options: { symbolSize, snValue },
+    options: { symbolSize, snValue, moduleSize },
     toolButtonId: "addDataMatrix"
   });
 }
@@ -1754,7 +2820,7 @@ function configureDataMatrixUserField(name, fallbackValue, maxChars, options = {
     && candidate.barcode?.dataMatrix?.segments?.some((segment) => segment.srcField === name)
   ));
   if (field.sourceName == null && !partyHelper) field.data.maxChars = getDataMatrixHelperMaxChars(name, nextValue);
-  field.data.editorMaxChars = maxChars ?? spec?.editorMaxChars ?? null;
+  field.data.editorMaxChars = partyHelper ? (field.data.maxChars ?? null) : (maxChars ?? spec?.editorMaxChars ?? null);
   field.data.fixedLen = field.data.maxChars != null;
   field.data.staticAttr = "0";
   field.data.parseAttr = null;
@@ -1805,18 +2871,77 @@ function commitCanvasPlacement(request, position) {
   return false;
 }
 
+function getCode128CreationOptions(options = {}) {
+  const value = String(options.value ?? "12345678");
+  const mag = Number(options.mag ?? 250);
+  const xRes = typeof getNativeTextRenderResolution === "function" ? getNativeTextRenderResolution().xRes : undefined;
+  const width = measureCode128Width(value, mag, options.quietMargin, xRes);
+  return { ...options, value, mag, width, bcH: Number(options.bcH ?? 1000) };
+}
+
+function createCode128Field(name, options) {
+  const {value, mag, width, bcH, quietMargin, srcField} = getCode128CreationOptions(options);
+  const field = createBaseField({name, fldType: "Barcode", value, geom: {x: 200, y: 200, w: width, h: bcH}, ln: 1,
+    dataType: srcField ? 5 : 0, staticAttr: null});
+  field.data.srcField = srcField ?? null;
+  field.text = null;
+  field.barcode = {
+    clsid: "{43C2458C-D5B0-11D4-800A-005004D10645}", nativeType: 1, dataMatrix: null,
+    quietMargin: quietMargin ?? null, bcH,
+    code128: {mag, checkDigit: 1, manualEncoding: null, bearerBars: null, bearerBox: null, hGauge: null, bearerSize: null, qmSize: null,
+      hr: {displayed: null, position: null, printCheckDigit: null, face: null, family: null, pitch: null}},
+  };
+  return field;
+}
+
+function getQrCreationOptions(options = {}) {
+  const value = String(options.value ?? "12345678");
+  const qr = {
+    moduleSize: options.moduleSize ?? 25, version: options.version ?? 4,
+    errorLevel: options.errorLevel ?? 1, mirror: options.mirror ?? 0,
+  };
+  const barcode = { qr, quietMargin: options.quietMargin ?? null };
+  if (!Number.isInteger(qr.version) || qr.version < 0 || qr.version > 40 || ![0, 1, 2, 3].includes(qr.errorLevel) ||
+      !Number.isInteger(qr.moduleSize) || qr.moduleSize < 1 || qr.moduleSize > 500 ||
+      ![0, 1].includes(qr.mirror) || ![0, 1, null].includes(barcode.quietMargin) ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(value)) return null;
+  const art = buildQrArtwork(value, barcode);
+  if (!art) return null;
+  const width = getQrFieldSizeInternal(barcode, art.size);
+  return { ...options, ...qr, value, width };
+}
+
+function createQrField(name, options) {
+  const measured = getQrCreationOptions(options);
+  if (!measured) return null;
+  const { value, width, moduleSize, version, errorLevel, mirror, quietMargin } = measured;
+  const field = createBaseField({
+    name, fldType: "Barcode", value, dataType: 0, staticAttr: null, ln: 1,
+    geom: { x: 200, y: 200, w: width, h: width },
+  });
+  field.text = null;
+  field.barcode = {
+    clsid: "{7A4AA4CF-F5CD-11D4-8DAE-0050DAFE8A9F}", nativeType: 18, dataMatrix: null,
+    bcH: width, quietMargin: quietMargin ?? null, qr: { moduleSize, version, errorLevel, mirror },
+  };
+  return field;
+}
+
 function addField(fldType, options = {}) {
+  if (fldType === "StaticGraphic") return addGraphicField(options);
+  if (fldType === "ComplexText") return addTextBlockField(options);
   if (!state.xmlDoc) {
     openNotificationModal(t("dialog.notification.openFileFirst"));
     return;
   }
 
-  if (fldType === "Barcode") {
+  const code128 = fldType === "Barcode" && options.barcodeType === "Code128";
+  const qr = fldType === "Barcode" && options.barcodeType === "QR";
+  const dataMatrix = fldType === "Barcode" && !code128 && !qr;
+  if (dataMatrix) {
     const requestedSymbolSize = normalizeDataMatrixSymbolSizeValue(options.symbolSize, "22X22");
     if (!ensureDataMatrixCompositionCompatible(null, getDataMatrixComposition(requestedSymbolSize))) return;
   }
-
-  pushHistory();
 
   const existingNames = state.fields.map(f => f.name);
   const name = getNextClarisoftFieldName(existingNames);
@@ -1825,12 +2950,19 @@ function addField(fldType, options = {}) {
   const geom = { x: mmToInternal(2), y: mmToInternal(2), w: mmToInternal(12), h: mmToInternal(4) };
   if (fldType === "Barcode") { geom.w = mmToInternal(12); geom.h = mmToInternal(12); }
 
-  const field = createBaseField({ name, fldType, geom, ln: fldType === "Barcode" ? 1 : null });
+  const field = qr ? createQrField(name, options) : code128 ? createCode128Field(name, options)
+    : createBaseField({ name, fldType, geom, ln: fldType === "Barcode" ? 1 : null });
+  if (!field) { openNotificationModal(t("qr.invalid")); return; }
+  pushHistory();
   if (fldType === "CounterText") {
     field.data.counter = { noOfChars: 4, significance: 0, startVal: "1", endVal: "9999", stepSize: 1, clrStCntType: "" };
   }
 
-  if (fldType === "FixedText") { field.calcData = "TEXT"; field.data.defaultValue = "TEXT"; }
+  if (fldType === "FixedText") {
+    field.geom.w = getClarisoftTextFieldWidthInternal(DEFAULT_FIXED_TEXT, field.text.pitch, field.text.xMag);
+    field.calcData = DEFAULT_FIXED_TEXT;
+    field.data.defaultValue = DEFAULT_FIXED_TEXT;
+  }
   if (fldType === "DateText") { field.data.defaultValue = buildDateTemplateFormat("dd/MM/yy", "."); }
   if (fldType === "OffsetDateText") {
     field.data.defaultValue = buildDateTemplateFormat("dd/MM/yy", ".");
@@ -1839,7 +2971,7 @@ function addField(fldType, options = {}) {
   if (fldType === "TimeText") { field.data.defaultValue = buildTimeTemplateFormat("HH:mm", ":"); }
   if (fldType === "CounterText") normalizeCounterField(field, { preserveCurrent: false });
 
-  if (fldType === "Barcode") {
+  if (dataMatrix) {
     const symbolSize = normalizeDataMatrixSymbolSizeValue(options.symbolSize, "22X22");
     const snValue = options.snValue === "0000000000000" ? "0000000000000" : "000000";
     const composition = getDataMatrixComposition(symbolSize);
@@ -1847,7 +2979,7 @@ function addField(fldType, options = {}) {
       clsid: "{7A4AA4CF-F5CD-11D4-8DAE-0050DAFE8A9F}",
       quietMargin: 0,
       bcH: null,
-      dataMatrix: { moduleSize: 0.50, symbolSize, segments: [], structureDirty: true }
+      dataMatrix: { moduleSize: normalizeDataMatrixModuleSizeValue(options.moduleSize), symbolSize, segments: [], structureDirty: true }
     };
     if (!applyDmComposition(field, composition, {
       purgeDisallowedFields: false,
@@ -1905,7 +3037,15 @@ function addField(fldType, options = {}) {
 
 // ---------- DM profile apply/validate ----------
 function applyDmProfile(dmField, profileName, options = {}) {
-  const symbolSize = normalizeDataMatrixSymbolSizeValue(profileName, dmField?.barcode?.dataMatrix?.symbolSize || "22X22");
+  if (!dmField?.barcode?.dataMatrix) return false;
+  const profile = DM_PROFILES[profileName];
+  const symbolSize = normalizeDataMatrixSymbolSizeValue(profile?.symbolSize || profileName, dmField.barcode.dataMatrix.symbolSize || "22X22");
+  if (profile?.partyCode) {
+    const composition = profile.partyCode.withBoxCounter ? "party-box" : "party";
+    if (!applyDmComposition(dmField, composition, { ...options, partyCode: profile.partyCode })) return false;
+    dmField.barcode.dataMatrix.symbolSize = symbolSize;
+    return true;
+  }
   const composition = getDataMatrixFieldComposition(dmField, symbolSize);
   if (composition === "party" || composition === "party-box") {
     if (!ensureDataMatrixCompositionCompatible(dmField, composition, options)) return false;
@@ -1931,8 +3071,10 @@ function applyDmComposition(dmField, compositionName, options = {}) {
   if (!profile) return false;
   const dm = dmField.barcode?.dataMatrix;
   if (!dm) return false;
-  if (["party", "party-box"].includes(compositionName) && dm.segments.some((segment) => segment.srcField === "GTIN") && !dm.segments.some((segment) => segment.srcField === "GTIN2")) {
-    profile = getPartyCodeComposition(compositionName === "party-box", "GTIN");
+  if (["party", "party-box"].includes(compositionName)) {
+    const gtin = options.partyCode?.gtinFieldName || (dm.segments.some((segment) => segment.srcField === "GTIN") && !dm.segments.some((segment) => segment.srcField === "GTIN2") ? "GTIN" : "GTIN2");
+    const withWeight = options.partyCode?.withWeight ?? dm.segments.some((segment) => segment.srcField === "WEIGHT");
+    profile = getPartyCodeComposition(compositionName === "party-box", gtin, withWeight);
   }
   const actualSymbolSize = dm.symbolSize;
 
@@ -1941,7 +3083,14 @@ function applyDmComposition(dmField, compositionName, options = {}) {
   // helper bundle would silently invalidate whichever DataMatrix was updated
   // first. Until CIFF evidence defines a canonical per-barcode helper naming
   // scheme, reject that ambiguous edit before touching any shared state.
-  if (!ensureDataMatrixCompositionCompatible(dmField, compositionName, options)) return false;
+  if (!ensureDataMatrixCompositionCompatible(dmField, compositionName, {
+    ...options, helperProfile: options.partyCode ? profile : null
+  })) return false;
+  const barcodeNameCollision = profile.requiredSegments.find((name) => state.fieldByName.get(name)?.fldType === "Barcode");
+  if (barcodeNameCollision) {
+    if (options.notifyOnConflict !== false) openNotificationModal(t("datamatrix.profileFieldConflict", { name: barcodeNameCollision }));
+    return false;
+  }
 
   const namesBefore = new Set(state.fields.map((field) => field.name));
   const reusableLegacyNames = new Set(profile.requiredSegments.filter((canonicalName) => {
@@ -2004,6 +3153,7 @@ function applyDmComposition(dmField, compositionName, options = {}) {
     Object.entries(profile.fixedFields).forEach(([fname, value]) => {
       const f = state.fieldByName.get(fname);
       if (!f) return;
+      if (globalThis.glyphFonts?.render && getStoredTextFieldValue(f) !== value) f._nativeTextGeometryDirty = true;
       f.printed = false;
       f.fldType = "FixedText";
       f.data.dataType = 0;
@@ -2014,6 +3164,29 @@ function applyDmComposition(dmField, compositionName, options = {}) {
       f.data.userEnterData = "";
       f.data.mask = "";
       f.calcData = value;
+      if (profile.helperSpecs?.[fname]) {
+        f.data.maxChars = profile.helperSpecs[fname].maxChars;
+        f.data.fixedLen = false;
+      }
+    });
+  }
+  if (options.partyCode) {
+    profile.requiredSegments.forEach((name) => {
+      const field = state.fieldByName.get(name);
+      const spec = profile.helperSpecs[name];
+      const value = spec.mode === "fixed" ? spec.defaultValue
+        : (field.fldType === "FixedText" ? getStoredTextFieldValue(field) : "") || spec.defaultValue;
+      if (globalThis.glyphFonts?.render && (field.fldType !== "FixedText" || getStoredTextFieldValue(field) !== value)) field._nativeTextGeometryDirty = true;
+      field.fldType = "FixedText";
+      field.calcData = value;
+      Object.assign(field.data, {
+        dataType: 0, defaultValue: value, maxChars: spec.maxChars, editorMaxChars: spec.maxChars,
+        fixedLen: spec.mode === "user" && spec.maxChars != null,
+        textEntryMode: spec.mode, hasVarText: spec.mode === "user",
+        staticAttr: spec.mode === "user" ? "0" : null, parseAttr: null, offsetRef: null,
+        userEnterData: spec.mode === "user" ? value : "",
+        mask: spec.mode === "user" && name === "SN" ? "0-9,A-Z,a-z" : ""
+      });
     });
   }
   dm.symbolSize = actualSymbolSize;
@@ -2021,17 +3194,28 @@ function applyDmComposition(dmField, compositionName, options = {}) {
   return true;
 }
 
-function getConflictingDataMatrixFields(dmField, compositionName) {
+function getConflictingDataMatrixFields(dmField, compositionName, options = {}) {
   return state.fields.filter((field) => {
     if (field === dmField || !field?.barcode?.dataMatrix) return false;
     const otherComposition = getDataMatrixFieldComposition(field);
-    if (["party", "party-box"].includes(otherComposition) && ["party", "party-box"].includes(compositionName)) return false;
+    if (["party", "party-box"].includes(otherComposition) && ["party", "party-box"].includes(compositionName)) {
+      return field.barcode.dataMatrix.segments.some((segment) => {
+        const spec = options.helperProfile?.helperSpecs?.[segment.srcField];
+        if (!spec || !options.helperProfile.requiredSegments.includes(segment.srcField)) return false;
+        const helper = state.fieldByName.get(segment.srcField);
+        return helper && (helper.fldType !== "FixedText" || helper.data.maxChars !== spec.maxChars
+          || getTextEntryMode(helper) !== spec.mode
+          || helper.data.hasVarText !== (spec.mode === "user")
+          || helper.data.fixedLen !== (spec.mode === "user" && spec.maxChars != null)
+          || (spec.mode === "fixed" && getStoredTextFieldValue(helper) !== spec.defaultValue));
+      });
+    }
     return otherComposition !== compositionName;
   });
 }
 
 function ensureDataMatrixCompositionCompatible(dmField, compositionName, options = {}) {
-  const conflictingDataMatrices = getConflictingDataMatrixFields(dmField, compositionName);
+  const conflictingDataMatrices = getConflictingDataMatrixFields(dmField, compositionName, options);
   if (conflictingDataMatrices.length) {
     if (options.notifyOnConflict !== false) {
       openNotificationModal(
@@ -2087,10 +3271,24 @@ function validateDmProfile(dmField, symbolSize) {
   if (!p) return [];
   const dm = dmField.barcode?.dataMatrix;
   if (!dm) return ["No DataMatrix node."];
-  if (["party", "party-box"].includes(composition) && dm.segments.some((segment) => segment.srcField === "GTIN") && !dm.segments.some((segment) => segment.srcField === "GTIN2")) {
-    p = getPartyCodeComposition(composition === "party-box", "GTIN");
+  if (["party", "party-box"].includes(composition)) {
+    const gtin = dm.segments.some((segment) => segment.srcField === "GTIN") && !dm.segments.some((segment) => segment.srcField === "GTIN2") ? "GTIN" : "GTIN2";
+    p = getPartyCodeComposition(composition === "party-box", gtin, dm.segments.some((segment) => segment.srcField === "WEIGHT"));
+    const weightPrefix = state.fieldByName.get("C5");
+    if (dm.segments.some((segment) => segment.srcField === "WEIGHT") && weightPrefix?.sourceName != null && weightPrefix.data.defaultValue === "3103") {
+      p = { ...p, fixedFields: { ...p.fixedFields, C5: "3103" } };
+    }
   }
-  if (composition === "party-box" && !dm.segments.some((segment) => segment.srcField === "C4") && dm.segments.some((segment) => segment.srcField === "C5")) {
+  if (["party", "party-box"].includes(composition)) {
+    const names = dm.segments.map((segment) => segment.srcField);
+    const dateIndex = names.indexOf("PRODUCT_DATE");
+    if (names.indexOf("C3") >= 0 && names.indexOf("C3") < dateIndex && names.indexOf("C2") > dateIndex) {
+      // Existing CIFF documents use the previous C3=11/C2=10 names. Opening
+      // or changing the symbol size must keep their original references valid.
+      p = { ...p, fixedFields: { ...p.fixedFields, C2: "10", C3: "11" } };
+    }
+  }
+  if (composition === "party-box" && !dm.segments.some((segment) => segment.srcField === "WEIGHT") && !dm.segments.some((segment) => segment.srcField === "C4") && dm.segments.some((segment) => segment.srcField === "C5")) {
     // The user-provided original calls the barcode C4 and its final helper C5.
     // Accept that reference in place without renaming the imported document.
     p = { ...p, requiredSegments: p.requiredSegments.map((name) => name === "C4" ? "C5" : name),
@@ -2182,7 +3380,7 @@ function ensureFieldExists(name, fixedValueOrNull, options = {}) {
     ln: 1, // Established DataMatrix helper recipe; generic text keeps Ln optional.
     value: autoValue,
     printed: false,
-    maxChars: options.spec?.maxChars ?? getDataMatrixHelperMaxChars(name, autoValue) ?? spec.maxChars ?? null,
+    maxChars: options.spec ? (spec.maxChars ?? null) : (getDataMatrixHelperMaxChars(name, autoValue) ?? spec.maxChars ?? null),
     pitch,
     xMag: null,
     geom

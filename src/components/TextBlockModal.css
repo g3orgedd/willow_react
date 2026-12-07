@@ -1,0 +1,144 @@
+#textBlockModal .modal__card.modal__card--builder {
+  width: min(940px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+}
+
+#textBlockModal .modal__header {
+  padding-block-end: 20px;
+}
+
+.textBlockModal__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 268px;
+  gap: 16px;
+  min-height: 414px;
+}
+
+#textBlockModal .textBlockModal__text {
+  min-height: 360px;
+  padding: 14px;
+  resize: none;
+  overflow: auto;
+  line-height: 1.6;
+}
+
+#textBlockModal .textBlockModal__settings {
+  min-width: 0;
+  height: auto;
+  overflow: visible;
+}
+
+.textBlockModal__settings .inspectorSection:first-child { padding-block-start: 0; }
+.textBlockModal__settings .inspectorSection:last-child { padding-block-end: 0; border: 0; }
+
+.textBlockModal__settings .inspectorSection__title {
+  margin: 0;
+}
+
+.textBlockModal__settings .inspectorSection__content {
+  gap: 12px;
+  margin-block-start: 10px;
+}
+
+.textBlockModal__pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#textBlockModal .textBlockModal__pair { gap: 8px; }
+.textBlockModal__pair--typography { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+
+#textBlockModal .customNumber input { font-variant-numeric: tabular-nums; }
+
+#textBlockAlignment svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  pointer-events: none;
+}
+
+.textBlockModal__advancedToggle {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.textBlockModal__advancedToggle:hover .inspectorSection__toggle {
+  background: var(--app-icon-button-hover-background);
+}
+
+.textBlockModal__advancedToggle[aria-expanded="false"] .inspectorSection__toggle::after {
+  transform: rotate(90deg);
+}
+
+.textBlockModal__advancedCopy { display: grid; gap: 3px; }
+
+#textBlockAdvanced .note {
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: .75rem;
+  line-height: 1.4;
+}
+
+#textBlockAdvanced { --inspector-section-content-gap: 0px; }
+
+#textBlockModal .textBlockModal__error {
+  margin: 8px 0 0;
+  color: var(--md-sys-color-error);
+}
+#textBlockModal .textBlockModal__error:empty { display: none; }
+
+#textBlockModal .templateWizard__footer {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.textBlockModal__stats.statusbar__selection {
+  flex-wrap: wrap;
+  overflow: visible;
+  row-gap: 8px;
+}
+
+.textBlockModal__stats > .statusbar__group { font-size: .875rem; gap: 5px; }
+.textBlockModal__stats .statusbar__number { font-weight: 600; }
+
+.textBlockModal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+@media (max-width: 760px) {
+  #textBlockModal .modal__card.modal__card--builder { padding: 18px; }
+  .textBlockModal__layout { grid-template-columns: minmax(0, 1fr) 260px; gap: 14px; }
+}
+
+@media (max-width: 650px) {
+  .textBlockModal__layout { grid-template-columns: minmax(0, 1fr); min-height: 0; gap: 16px; }
+  #textBlockModal .textBlockModal__text { height: 300px; min-height: 0; }
+  #textBlockModal .textBlockModal__settings {
+    padding-block-start: 14px;
+  }
+}
+
+@media (max-width: 560px) {
+  #textBlockModal .modal__card.modal__card--builder {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: 16px;
+  }
+  .textBlockModal__stats.statusbar__selection { flex-basis: 100%; }
+  .textBlockModal__stats > .statusbar__group { font-size: .8125rem; gap: 4px; }
+  .textBlockModal__stats.statusbar__selection > .statusbar__group + .statusbar__group {
+    margin-inline-start: 8px;
+    padding-inline-start: 8px;
+  }
+}

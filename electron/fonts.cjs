@@ -109,7 +109,7 @@ function normalizeRenderRequest(input) {
     if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`Invalid ${key}.`);
     return value;
   };
-  return {
+  const request = {
     text, face,
     pitch: integer("pitch", 10, 1, 1000),
     pitchResolution: integer("pitchResolution", 1, 1, 1000),
@@ -121,6 +121,21 @@ function normalizeRenderRequest(input) {
     xRes: integer("xRes", 1200, 100, 10000),
     yRes: integer("yRes", input.xRes == null ? 1200 : Number(input.xRes), 100, 10000),
   };
+  if (input.block != null) {
+    if (typeof input.block !== 'object' || Array.isArray(input.block)) throw new RangeError('Invalid text block.');
+    const blockInteger = (key, fallback, min, max) => {
+      const value = input.block[key] == null ? fallback : Number(input.block[key]);
+      if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`Invalid block ${key}.`);
+      return value;
+    };
+    request.block = {
+      width: blockInteger('width', 2000, 1, 1000000), height: blockInteger('height', 2000, 1, 1000000),
+      minFontSize: blockInteger('minFontSize', 4, 1, 1000), justification: blockInteger('justification', 0, 0, 3),
+      hyphenation: input.block.hyphenation === true || input.block.hyphenation === 1,
+      compatibility: blockInteger('compatibility', 0, 0, 1),
+    };
+  }
+  return request;
 }
 
 function createFontRendererService(options = {}) {
@@ -142,6 +157,7 @@ function createFontRendererService(options = {}) {
   let scriptVersion = null;
   let currentSource = null;
   let disposed = false;
+  let blockRenderer = null;
 
   function readSource() {
     if (!currentSource || watchSource) {
@@ -255,6 +271,12 @@ function createFontRendererService(options = {}) {
     if (disposed) throw new Error("The native font renderer has been disposed.");
     if (platform !== "win32") throw new Error("Native font rendering requires Windows.");
     const payload = normalizeRenderRequest(input);
+    // Legacy development shares the same block implementation as the standard
+    // Rust build; the old single-line PowerShell worker cannot lay out blocks.
+    if (payload.block) {
+      blockRenderer ||= require('./rust-runtime.cjs').createRustFontService();
+      return blockRenderer.render(payload);
+    }
     const source = readSource();
     // Development can replace the PowerShell source while this service lives.
     // Keep queued work serialized, but never return a cached or pending result
@@ -279,6 +301,7 @@ function createFontRendererService(options = {}) {
 
   function dispose() {
     disposed = true;
+    blockRenderer?.dispose();
     stop(); cache.clear();
     removeScriptDirectory();
   }

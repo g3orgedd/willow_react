@@ -1,0 +1,24 @@
+.printerWebMonitor { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; border-top: 1px solid var(--md-sys-color-outline-variant); padding: 12px 20px 16px; gap: 12px; }
+.printerWebMonitor__screen { position: relative; flex: 0 0 auto; align-self: center; width: 100%; aspect-ratio: 800 / 480; min-height: 0; overflow: hidden; transform-origin: 0 0; border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--app-radius-s); background: var(--md-sys-color-surface-container); }
+.printerWebMonitor__message { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; padding: 24px; font-size: 1rem; line-height: 1.5; text-align: center; white-space: pre-line; }
+.printerWebMonitor__frame { display: block; position: absolute; top: 0; left: 0; width: 800px; height: 480px; border: 0; transform: scale(var(--printer-monitor-scale, 1)); transform-origin: 0 0; background: #d4dbe2; }
+.printerConfig__views { flex-wrap: wrap; }
+@media (max-width: 720px) { .printerWebMonitor { padding-inline: 12px; } }
+@media (max-width: 440px) { .printerConfig .printerConfig__views > .btn { padding-inline: 10px; font-size: .875rem; } }
+
+.printerWebMonitor { border-top: 0; padding: 0 24px 20px; gap: 12px; }
+@media (max-width: 720px) { .printerWebMonitor { padding-inline: 16px; } }
+
+.printerWebMonitor__viewer { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; }
+.printerWebMonitor__actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.printerWebMonitor__viewer:not(:fullscreen) > .printerWebMonitor__actions { padding-block-start: 16px; }
+.printerWebMonitor__actions > .btn { min-height: 44px; white-space: nowrap; }
+.printerConfig__webExternal { text-decoration: none; }
+.printerWebMonitor__fullscreenError { margin: 0; flex: 0 0 auto; }
+.printerWebMonitor__viewer:fullscreen { width: 100%; height: 100%; padding: 16px; background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface); }
+.printerWebMonitor__viewer[data-transitioning="true"] > .printerWebMonitor__screen,
+.printerWebMonitor__viewer[data-transitioning="true"] > .printerWebMonitor__actions { will-change: transform; }
+.printerConfig:has(.printerWebMonitor__viewer[data-transitioning="true"]) { overflow: visible; }
+@media (max-width: 600px) {
+  .printerWebMonitor__actions > .btn { padding-inline: 8px; gap: 6px; font-size: .875rem; }
+}

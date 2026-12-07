@@ -1,0 +1,40 @@
+{
+  "provenance": "Original CLARiSOFT 4.5 installed COM Draw; no production Glyph function used to produce oracle bytes. See research/logo-20261113/oracle.ps1 and verification.json.",
+  "source": {
+    "width": 320,
+    "height": 625,
+    "bmpSha256": "778c65ebc66f0b1e68bd58141ace1b22951d1c62639af920af9fccf8a0a69df4",
+    "rgbaSha256": "885761653851cd80d8e80df8d969a34f78aa62ff2b3a305c76b496f1ec59a3eb"
+  },
+  "scenarios": [
+    {
+      "angle": 0,
+      "width": 114,
+      "height": 223,
+      "file": "saturn-icons-0.ink.gz",
+      "inkSha256": "817f0ac6234caeff6836e7e23bd1af816deb6a1d30bce5c95796e8bedc120e4d"
+    },
+    {
+      "angle": 90,
+      "width": 223,
+      "height": 114,
+      "file": "saturn-icons-90.ink.gz",
+      "inkSha256": "b9635add418b6c28652d041de6d15723ba2bccd1558cee60ec7493b433672e6a"
+    },
+    {
+      "angle": 180,
+      "width": 114,
+      "height": 223,
+      "file": "saturn-icons-180.ink.gz",
+      "inkSha256": "a0c85a2562a7d4c8436ce9c9d80f009288ba833a89fd0649f6602da7c171d76b"
+    },
+    {
+      "angle": 270,
+      "width": 223,
+      "height": 114,
+      "file": "saturn-icons-270.ink.gz",
+      "inkSha256": "7c4927e0632c1ffb09734c1ecbd16eea82507aeb2813606b2265ab688e47bc38"
+    }
+  ],
+  "fullInkSha256": "88d6d0491cd781db05a40601397ae7b60c0922fefc5adffeee373c7aec9a43da"
+}

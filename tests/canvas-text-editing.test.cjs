@@ -37,34 +37,46 @@ function loadCanvasEditingStarter(inputs) {
   return { start: context.startCanvasTextFieldValueEditing, calls };
 }
 
-function loadCanvasEditingInstaller() {
+function loadCanvasEditingInstaller(extra = {}) {
   const filename = path.join(__dirname, '..', 'public', 'modules', '30-rendering.js');
   const source = fs.readFileSync(filename, 'utf8');
+  const editorSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'modules', '40-editor.js'), 'utf8');
   const starts = [];
+  const profileActions = [];
   const context = {
     isMobilePanMode: false,
     startCanvasTextFieldValueEditing: (field) => starts.push(field),
+    setSelectedNames: (names, primary) => profileActions.push(['select', Array.from(names), primary]),
+    openAdvancedEditorModal: (...args) => profileActions.push(['open', ...args]),
+    ...extra,
   };
   context.globalThis = context;
   vm.createContext(context);
   const block = extractFunctionBlock(
     source,
-    'function installCanvasTextFieldValueEditing',
+    'function installCanvasFieldDoubleClick',
     'function makeFieldGroup',
     'canvas double-click installer',
   );
-  vm.runInContext(`${block}\nglobalThis.installCanvasTextFieldValueEditing = installCanvasTextFieldValueEditing;`, context, { filename });
-  return { install: context.installCanvasTextFieldValueEditing, starts };
+  const fixedSegment = extractFunctionBlock(
+    editorSource, 'function getFixedDataMatrixSegment', 'function dataMatrixValueFitsSymbol', 'fixed DataMatrix lookup',
+  );
+  vm.runInContext(fixedSegment + '\n' + block, context, { filename });
+  return { install: context.installCanvasFieldDoubleClick, starts, profileActions };
 }
 
 function loadLiveTextValueInput(field) {
   const filename = path.join(__dirname, '..', 'public', 'modules', '40-editor.js');
   const source = fs.readFileSync(filename, 'utf8');
   const calls = [];
-  const state = { subImage: { usedSizeDirty: false } };
+  const state = { subImage: { usedSizeDirty: false }, fieldByName: new Map([[field.name, field]]) };
   const listeners = new Map();
   const input = {
     value: '',
+    removeAttribute(attribute) {
+      assert.equal(attribute, 'maxlength');
+      this.maxLength = -1;
+    },
     addEventListener(type, listener) {
       const current = listeners.get(type) || [];
       current.push(listener);
@@ -93,6 +105,7 @@ function loadLiveTextValueInput(field) {
       state.subImage.usedSizeDirty = false;
     },
     renderUI: () => calls.push(['renderUI']),
+    MAX_CIFF_CHARACTERS: 0x7fffffff,
   };
   context.globalThis = context;
   vm.createContext(context);
@@ -102,10 +115,12 @@ function loadLiveTextValueInput(field) {
     'function createPanelActionButton',
     'live text value input',
   );
-  vm.runInContext(`${block}\nglobalThis.createEditableTextFieldValueInput = createEditableTextFieldValueInput;`, context, { filename });
+  const limitHelpers = extractFunctionBlock(source, 'function getFieldMaxCharacters', 'function buildMaxCharactersControl', 'text limits');
+  vm.runInContext(`${limitHelpers}\n${block}\nglobalThis.createEditableTextFieldValueInput = createEditableTextFieldValueInput;`, context, { filename });
   return {
     input: context.createEditableTextFieldValueInput(field, field.value),
     calls,
+    state,
   };
 }
 
@@ -177,6 +192,92 @@ test('canvas installer handles only primary-button double-clicks on FixedText', 
   assert.equal(api.install(dynamicGroup, { name: 'Date', fldType: 'DateText' }), false);
 });
 
+test('a primary-button double-click selects the clicked DataMatrix before opening its profile', () => {
+  const api = loadCanvasEditingInstaller();
+  const handlers = new Map();
+  const group = { on: (name, handler) => handlers.set(name, handler) };
+  assert.equal(api.install(group, { name: 'Linear', fldType: 'Barcode', barcode: {} }), false);
+  assert.equal(api.install(group, { name: 'Matrix', fldType: 'Barcode', barcode: { dataMatrix: {} } }), true);
+
+  const doubleClick = handlers.get('dblclick');
+  doubleClick({ evt: { button: 2 }, cancelBubble: false });
+  assert.deepEqual(api.profileActions, []);
+  doubleClick({ evt: { button: 0 }, cancelBubble: false });
+  assert.deepEqual(api.profileActions, [['select', ['Matrix'], 'Matrix'], ['open', 'datamatrix', 'Matrix']]);
+  assert.deepEqual(api.starts, []);
+});
+
+test('double-click editing focuses the fixed DataMatrix value in the inspector', () => {
+  const field = { name: 'Matrix', fldType: 'Barcode', barcode: {
+    dataMatrix: { segments: [{ dataType: 0, defaultValue: 'BOX-01' }] },
+  } };
+  const section = {};
+  const valueInput = Object.assign(createValueInput(field.name), { closest: () => section });
+  const actions = [];
+  const api = loadCanvasEditingInstaller({
+    $: () => null,
+    elInspectorPanel: null,
+    activateInspectorTab: tab => actions.push(['tab', tab]),
+    selectField: name => actions.push(['select', name]),
+    elPropsPanel: { querySelector: selector => selector === '[data-datamatrix-value]' ? valueInput : null },
+    setInspectorSectionExpanded: (target, expanded) => actions.push(['section', target, expanded]),
+  });
+  const handlers = new Map();
+  assert.equal(api.install({ on: (name, handler) => handlers.set(name, handler) }, field), true);
+  handlers.get('dblclick')({ evt: { button: 0 } });
+
+  assert.deepEqual(actions, [['tab', 'object'], ['select', field.name], ['section', section, true]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(valueInput.focusOptions)), { preventScroll: true });
+  assert.equal(valueInput.selectCount, 1);
+  assert.deepEqual(api.profileActions, []);
+});
+
+test('a primary-button double-click on a calculated date opens the date offset editor', () => {
+  const api = loadCanvasEditingInstaller();
+  const handlers = new Map();
+  const group = { on: (name, handler) => handlers.set(name, handler) };
+
+  assert.equal(api.install(group, { name: 'ExpiryDate', fldType: 'OffsetDateText' }), true);
+  const doubleClick = handlers.get('dblclick');
+  const secondaryClick = { evt: { button: 2 }, cancelBubble: false };
+  doubleClick(secondaryClick);
+  assert.equal(secondaryClick.cancelBubble, false);
+  assert.deepEqual(api.profileActions, []);
+
+  const primaryClick = { evt: { button: 0 }, cancelBubble: false };
+  doubleClick(primaryClick);
+  assert.equal(primaryClick.cancelBubble, true);
+  assert.deepEqual(api.profileActions, [['select', ['ExpiryDate'], 'ExpiryDate'], ['open', 'offsets', 'ExpiryDate']]);
+  assert.deepEqual(api.starts, []);
+});
+
+test('double-clicking a Code 128 edits literal text inline and opens composition for linked data', () => {
+  for (const linked of [false, true]) {
+    const actions = [];
+    const control = {
+      closest: () => 'content',
+      focus: () => actions.push('focus value'),
+      select: () => actions.push('select value'),
+    };
+    const api = loadCanvasEditingInstaller({
+      canEditCode128Data: () => true,
+      elInspectorPanel: { dataset: { collapsed: 'true' } },
+      activateInspectorTab: tab => actions.push(tab), setInspectorCollapsed: collapsed => actions.push(collapsed),
+      selectField: name => actions.push(name), elPropsPanel: { querySelector: selector => {
+        assert.equal(selector, '[data-code128-value]'); return control;
+      } }, setInspectorSectionExpanded: (section, expanded) => actions.push(section, expanded),
+    });
+    let doubleClick;
+    const field = { name: 'fs_batch_code', fldType: 'Barcode', barcode: { code128: {} }, data: { dataType: linked ? 5 : 0 } };
+    api.install({ on: (event, handler) => { assert.equal(event, 'dblclick'); doubleClick = handler; } }, field);
+    doubleClick({ evt: { button: 0 } });
+    assert.deepEqual(actions, linked ? [] : ['object', false, 'fs_batch_code', 'content', true, 'focus value', 'select value']);
+    assert.deepEqual(api.profileActions, linked
+      ? [['select', [field.name], field.name], ['open', 'code128', field.name]]
+      : []);
+  }
+});
+
 test('editable inspector values expose a stable canvas-editing hook', () => {
   const filename = path.join(__dirname, '..', 'public', 'modules', '40-editor.js');
   const source = fs.readFileSync(filename, 'utf8');
@@ -184,7 +285,8 @@ test('editable inspector values expose a stable canvas-editing hook', () => {
 
   assert.match(builder, /valueInput\.dataset\.fieldValueInput = "1"/);
   assert.match(builder, /valueInput\.dataset\.fieldName = f\.name/);
-  assert.match(builder, /if \(isDynamicPreviewField\)[\s\S]*?else/);
+  assert.match(builder, /const model = getInspectorFieldModel\(f\)/);
+  assert.match(builder, /if \(model\.dynamic\)[\s\S]*?else/);
 });
 
 test('text value updates on every input event and records one history snapshot per edit session', () => {
@@ -254,4 +356,18 @@ test('a change event without prior input still applies once and starts one histo
     ['renderObjects', true],
     ['renderUI'],
   ]);
+});
+
+test('the character limit keeps imported text intact and later edits target the live saved field', () => {
+  const field = { name: 'Field00', fldType: 'FixedText', value: 'Existing', data: { maxChars: 4 } };
+  const api = loadLiveTextValueInput(field);
+  assert.equal(api.input.maxLength, 4);
+  assert.equal(api.input.value, 'Existing');
+
+  const savedField = { ...field };
+  api.state.fieldByName.set(field.name, savedField);
+  api.input.value = 'New';
+  api.input.emit('input');
+  assert.equal(savedField.value, 'New');
+  assert.equal(field.value, 'Existing');
 });

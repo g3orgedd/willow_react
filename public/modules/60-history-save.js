@@ -44,6 +44,8 @@ function snapshotState() {
       data: f.data,
       text: f.text,
       barcode: f.barcode,
+      ...(f.graphic ? { graphic: f.graphic } : {}),
+      ...(f.block ? { block: f.block } : {}),
       ...(f._nativeTextGeometryDirty ? { _nativeTextGeometryDirty: true } : {}),
       ...(f._nativeTextFontDirty ? { _nativeTextFontDirty: true } : {})
     })),
@@ -99,6 +101,28 @@ function restoreFromSnapshot(json, options = {}) {
     sourceName: f.sourceName !== undefined ? f.sourceName : f.name,
     _konva: null
   }));
+  // Older history and tab snapshots may predate the subtype's model properties.
+  let sourceFields;
+  for (const field of state.fields) {
+    const needsBlock = field.fldType === "ComplexText" && !field.block;
+    const needsBarcode = field.fldType === "Barcode" && field.sourceName != null &&
+      !field.barcode?.dataMatrix && !field.barcode?.code128 && !field.barcode?.qr;
+    const code = field.barcode?.code128;
+    const missingCodeOptions = code && field.sourceName != null
+      ? ["bearerBars", "bearerBox", "hGauge", "bearerSize", "qmSize"].filter(key => code[key] === undefined) : [];
+    if ((!needsBlock && !needsBarcode && !missingCodeOptions.length) || typeof parseFieldNode !== "function") continue;
+    sourceFields ??= Array.from(state.xmlDoc?.querySelectorAll("SubImage > Field") || []);
+    const source = sourceFields.find(node => node.getAttribute("Name") === (field.sourceName ?? field.name));
+    if (needsBlock && source?.querySelector(":scope > Text > Block")) {
+      field.block = parseFieldNode(source).block;
+    } else if (needsBarcode && (source?.querySelector(":scope > Barcode > Code128") || source?.querySelector(":scope > Barcode > QR"))) {
+      field.barcode = parseFieldNode(source).barcode;
+      field.text = null;
+    } else if (missingCodeOptions.length && source?.querySelector(":scope > Barcode > Code128")) {
+      const imported = parseFieldNode(source).barcode.code128;
+      for (const key of missingCodeOptions) code[key] = imported[key];
+    }
+  }
   state.fields.forEach((field) => {
     const dataMatrix = field.barcode?.dataMatrix;
     if (!dataMatrix || typeof dataMatrix.structureDirty === "boolean") return;
@@ -273,6 +297,18 @@ async function saveTemplateFromDialog() {
   }
 }
 
+// Prepare through the same compatibility/ClSt path as Save, without marking
+// the local tab as saved or committing its generated save metadata.
+function prepareTemplateForPrinter(filename) {
+  if (!state.line1 || !state.line2) throw new Error(getCurrentUiLanguage() === "ru" ? "Сначала откройте или создайте шаблон." : "Open or create a template first.");
+  const name = buildTemplateDownloadFilename(filename);
+  if (!name) throw new Error(getCurrentUiLanguage() === "ru" ? "Введите имя шаблона." : "Enter a template name.");
+  const prepared = prepareCiffForSave(new Date(), { sourcePath: name });
+  if (!prepared.validation.ok) throw new Error(formatCiffCompatibilityErrors(prepared.validation));
+  return { name, data: new Uint8Array(encodeUtf16leWithBom(prepared.outputText)) };
+}
+globalThis.prepareTemplateForPrinter = prepareTemplateForPrinter;
+
 function downloadCiff(filename = "template.ciff", now = new Date()) {
   if (!state.line2 || !state.line1) return false;
   const normalizedFilename = buildTemplateDownloadFilename(filename) || "template.ciff";
@@ -284,6 +320,7 @@ function downloadCiff(filename = "template.ciff", now = new Date()) {
     dateOffsetCount: state.dateOffsets.length
   });
 
+  const fieldsBeforeSave = state.fields;
   try {
     const prepared = prepareCiffForSave(now, { sourcePath: normalizedFilename });
     if (!prepared.validation.ok) {
@@ -332,6 +369,10 @@ function downloadCiff(filename = "template.ciff", now = new Date()) {
       structuralErrors: [message]
     });
     return false;
+  } finally {
+    // Committing or rolling back a save restores fresh field models. Rebind
+    // the canvas and inspector to them before the next selection or clock tick.
+    if (state.fields !== fieldsBeforeSave) renderAll();
   }
 }
 
@@ -345,6 +386,21 @@ function patchXmlLosslessV2Preview(options = {}) {
   }
 }
 
+function applyCiffCalculatedValue(field, value) {
+  if (value == null) return;
+  const code = field.barcode?.code128;
+  if (code && !Number(code.manualEncoding) && value !== field.calcData) {
+    const resolution = typeof getNativeTextRenderResolution === "function" ? getNativeTextRenderResolution() : {};
+    const sideways = field.orientation === 90 || field.orientation === 270;
+    const width = measureCode128Width(value, code.mag, field.barcode.quietMargin, sideways ? resolution.yRes : resolution.xRes, code);
+    if (width != null && width !== field.geom.w) {
+      field.geom.w = width;
+      if (state.subImage) state.subImage.usedSizeDirty = true;
+    }
+  }
+  field.calcData = value;
+}
+
 function patchXmlLosslessV2PreviewMutating(options = {}) {
   const now = getFrozenSaveDate(options.now);
   if (!options.skipCapabilitySync) normalizeKnownPrinterCapabilitiesForSave();
@@ -354,14 +410,15 @@ function patchXmlLosslessV2PreviewMutating(options = {}) {
   const calculatedData = prepareCiffCalculatedData(state.fields, now, { fieldByName: state.fieldByName });
   state.fields.forEach((field) => {
     const value = calculatedData.get(field);
-    if (value != null) field.calcData = value;
-    for (const segment of field.barcode?.dataMatrix?.segments || []) {
+    applyCiffCalculatedValue(field, value);
+    const code128Segments = field.data?.code128Segments;
+    for (const segment of field.barcode?.dataMatrix?.segments ?? code128Segments ?? []) {
       const source = segment.srcField ? state.fieldByName.get(segment.srcField) : null;
       if (source && calculatedData.get(source) != null) {
         segment.defaultValue = selectCiffSourceFieldData(calculatedData.get(source), segment);
       }
     }
-    if (Number(field.data?.dataType) === 5 && field.data?.srcField) {
+    if (!code128Segments && Number(field.data?.dataType) === 5 && field.data?.srcField) {
       const source = state.fieldByName.get(field.data.srcField);
       if (source && calculatedData.get(source) != null) {
         field.data.defaultValue = selectCiffSourceFieldData(calculatedData.get(source), field.data);
@@ -406,6 +463,9 @@ function patchXmlLosslessV2(options = {}) {
 
 function prepareCiffForSave(now = new Date(), options = {}) {
   const frozenNow = getFrozenSaveDate(now);
+  const incomplete = state.fields.find(field => field.barcode?.code128 && Number(field.data.dataType) === 5 &&
+    !field.data.srcField && canEditCode128Data(field));
+  if (incomplete) throw new Error(t("code128.sourceRequired", { name: incomplete.name }));
   const sourceSnapshot = snapshotState();
   let validation = null;
   try {
@@ -451,6 +511,12 @@ function commitPreparedCiffToState(prepared) {
   if (state.subImage) state.subImage.usedSizeDirty = false;
   state.fields.forEach((field) => {
     const newDataStructure = field.sourceName == null || field.barcode?.dataMatrix?.structureDirty === true;
+    if (Array.isArray(field.data?.code128Segments)) {
+      if (field.sourceName == null || field.data.code128StructureDirty) {
+        field.data.code128Segments.forEach((segment, index) => { segment.sourceObjectIndex = index; });
+      }
+      field.data.code128StructureDirty = false;
+    }
     field.sourceName = field.name;
     if (field.barcode?.dataMatrix) {
       field.barcode.dataMatrix.structureDirty = false;
@@ -1309,6 +1375,34 @@ function patchTextFontLossless(fieldBlock, text = {}) {
     : insertDirectChildElementInOrderLossless(fieldBlock, "Text", textBlock, CIFF_FIELD_CHILD_ORDER);
 }
 
+const CIFF_TEXT_BLOCK_CHILD_ORDER = ['BlkW', 'BlkH', 'MinFontSize', 'BlkJustify', 'Hyphenation'];
+function patchTextBlockLossless(fieldBlock, properties) {
+  if (!properties) return fieldBlock;
+  const range = findDirectChildElementRangeLossless(fieldBlock, 'Text');
+  let text = range ? fieldBlock.slice(range.start, range.end) : '<Text><Font/></Text>';
+  if (/\/\s*>$/.test(text)) text = text.replace(/\/\s*>$/, '></Text>');
+  const blockRange = findDirectChildElementRangeLossless(text, 'Block');
+  let block = blockRange ? text.slice(blockRange.start, blockRange.end) : '<Block></Block>';
+  if (/\/\s*>$/.test(block) && ['width', 'height', 'minFontSize', 'justification', 'hyphenation'].some(key => properties[key] != null)) {
+    block = block.replace(/\/\s*>$/, '></Block>');
+  }
+  if (properties.compatibility != null) {
+    const open = block.match(/^<Block\b[^>]*>/)?.[0];
+    if (open && getXmlAttributeValue(open, 'Compatibility') !== String(properties.compatibility)) {
+      block = setOrInsertXmlAttribute(open, 'Compatibility', String(properties.compatibility)) + block.slice(open.length);
+    }
+  }
+  for (const [tag, key] of [['BlkW', 'width'], ['BlkH', 'height'], ['MinFontSize', 'minFontSize'], ['BlkJustify', 'justification'], ['Hyphenation', 'hyphenation']]) {
+    if (properties[key] == null) continue;
+    const value = typeof properties[key] === 'boolean' ? Number(properties[key]) : properties[key];
+    block = patchDirectChildScalarLossless(block, tag, value, { insert: true, order: CIFF_TEXT_BLOCK_CHILD_ORDER });
+  }
+  text = blockRange ? text.slice(0, blockRange.start) + block + text.slice(blockRange.end)
+    : insertDirectChildElementInOrderLossless(text, 'Block', block, CIFF_TEXT_STYLE_CHILD_ORDER);
+  return range ? fieldBlock.slice(0, range.start) + text + fieldBlock.slice(range.end)
+    : insertDirectChildElementInOrderLossless(fieldBlock, 'Text', text, CIFF_FIELD_CHILD_ORDER);
+}
+
 function patchOptionalObjectAttributesLossless(objectBlock, data) {
   const open = objectBlock.match(/^<Object\b[^>]*>/)?.[0];
   if (!open) return objectBlock;
@@ -1601,6 +1695,78 @@ function updateExistingFieldBlockNonInvasive(subImageBlock, f, lookupName = f.so
   return subImageBlock.slice(0, found.start) + block + subImageBlock.slice(found.end);
 }
 
+function patchQrProperties(source, barcode) {
+  const order = ["Mag", "MagRnd", "BcH", "HR", "CheckDigit", "QuietMargin", "XOffSet", "BarcodePrinting", "QR"];
+  source = patchDirectChildScalarLossless(source, "BcH", barcode.bcH, { insert: true, order });
+  source = patchDirectChildScalarLossless(source, "QuietMargin", barcode.quietMargin, { insert: barcode.quietMargin !== 1, order });
+  const range = findDirectChildElementRangeLossless(source, "QR");
+  if (!range) return source;
+  let settings = source.slice(range.start, range.end);
+  const before = parseQrSettings(new DOMParser().parseFromString(settings, "text/xml").querySelector("QR"));
+  const qrOrder = ["ModuleSize", "QRVersion", "QRErrorLevel", "QRMirror"];
+  const props = [["ModuleSize", "moduleSize"], ["QRVersion", "version"], ["QRErrorLevel", "errorLevel"], ["QRMirror", "mirror"]];
+  for (const [tag, key] of props) {
+    const value = barcode.qr[key];
+    if (value == null || value === before[key]) continue;
+    let encoded = value;
+    if (key === "version" && value === 0) encoded = "AUTO";
+    if (key === "errorLevel") {
+      encoded = ["L", "M", "Q", "H"][value];
+      if (!encoded) throw new Error("Invalid QR error correction level");
+    }
+    if (/\/\s*>$/.test(settings)) settings = settings.replace(/\/\s*>$/, "></QR>");
+    settings = patchDirectChildScalarLossless(settings, tag, encoded, { insert: true, order: qrOrder });
+  }
+  return source.slice(0, range.start) + settings + source.slice(range.end);
+}
+
+function patchCode128Properties(source, barcode) {
+  const code = barcode.code128;
+  const order = ["Mag", "MagRnd", "BcH", "HR", "CheckDigit", "QuietMargin", "XOffSet", "BarcodePrinting", "Code128"];
+  for (const [tag, value] of [["Mag", code.mag], ["BcH", barcode.bcH], ["CheckDigit", code.checkDigit], ["QuietMargin", barcode.quietMargin]]) {
+    const insert = tag !== "QuietMargin" || Number(value) !== 1;
+    source = patchDirectChildScalarLossless(source, tag, value, {insert, order});
+  }
+  const hrFields = [["HRDisplayed", "displayed"], ["HRPos", "position"], ["HRPrintCheckDigit", "printCheckDigit"]];
+  const fontFields = [["Face", "face"], ["Family", "family"], ["Pitch", "pitch"]];
+  const hasFont = fontFields.some(([, key]) => code.hr?.[key] != null);
+  if (hasFont || hrFields.some(([, key]) => code.hr?.[key] != null)) {
+    const hrOrder = ["HRDisplayed", "HRPos", "HRFont", "HRPrintCheckDigit"];
+    const range = findDirectChildElementRangeLossless(source, "HR");
+    let hr = range ? source.slice(range.start, range.end).replace(/\/\s*>$/, "></HR>") : "<HR><HRFont/></HR>";
+    if (range?.selfClosing || (hasFont && !findDirectChildElementRangeLossless(hr, "HRFont"))) {
+      hr = insertDirectChildElementInOrderLossless(hr, "HRFont", "<HRFont/>", hrOrder);
+    }
+    for (const [tag, key] of hrFields) {
+      const insert = key !== "displayed" || code.hr[key] !== 0;
+      hr = patchDirectChildScalarLossless(hr, tag, code.hr[key], {insert, order: hrOrder});
+    }
+    if (hasFont) {
+      const fontRange = findDirectChildElementRangeLossless(hr, "HRFont");
+      let font = hr.slice(fontRange.start, fontRange.end).replace(/\/\s*>$/, "></HRFont>");
+      for (const [tag, key] of fontFields) {
+        font = patchDirectChildScalarLossless(font, tag, code.hr[key], {insert: true, order: CIFF_TEXT_FONT_CHILD_ORDER, cdata: tag === "Face"});
+      }
+      hr = hr.slice(0, fontRange.start) + font + hr.slice(fontRange.end);
+    }
+    source = range ? source.slice(0, range.start) + hr + source.slice(range.end)
+      : insertDirectChildElementInOrderLossless(source, "HR", hr, order);
+  }
+  const flags = [["BearerBars", "bearerBars"], ["BearerBox", "bearerBox"], ["HGauge", "hGauge"]];
+  const features = [...flags, ["BearerSize", "bearerSize"], ["QMSize", "qmSize"], ["ManualCode128Encoding", "manualEncoding"]];
+  const featureOrder = ["BearerBars", "BearerBox", "HGauge", "ThickThinRatio", "IntelligentEan128", "BearerSize", "QMSize", "LegacyC128Enc", "ManualCode128Encoding", "CorrectCheckDigit"];
+  const shouldInsert = key => code[key] != null && (!flags.some(([, flag]) => flag === key) || Number(code[key]) !== 0);
+  const range = findDirectChildElementRangeLossless(source, "Code128");
+  if (range && (!range.selfClosing || features.some(([, key]) => shouldInsert(key)))) {
+    let subtype = source.slice(range.start, range.end).replace(/\/\s*>$/, "></Code128>");
+    for (const [tag, key] of features) {
+      subtype = patchDirectChildScalarLossless(subtype, tag, code[key], {insert: shouldInsert(key), order: featureOrder});
+    }
+    source = source.slice(0, range.start) + subtype + source.slice(range.end);
+  }
+  return source;
+}
+
 function patchExistingFieldBlockNonInvasive(block, f, now = new Date(), calculatedData = null) {
   const sourceFldType = getDirectChildTagTextForValidation(block, "FldType");
 
@@ -1631,7 +1797,32 @@ function patchExistingFieldBlockNonInvasive(block, f, now = new Date(), calculat
 
   const isDM = f.fldType === "Barcode" && f.barcode?.dataMatrix;
 
-  if (isDM) {
+  if (f.barcode?.qr || f.barcode?.code128) {
+    if (Array.isArray(f.data.code128Segments)) {
+      block = f.data.code128StructureDirty
+        ? rebuildDataObjectsForDataMatrix(block, f.data.code128Segments)
+        : patchDataMatrixObjectsNonInvasive(block, f.data.code128Segments);
+    } else if (!f.data.hasMultipleDataObjects) block = patchFirstDataObjectLossless(block, object => {
+      const value = f.data.defaultValue;
+      object = patchDirectChildScalarLossless(object, "DataType", f.data.dataType, {insert: true, order: TEXT_DATA_OBJECT_CHILD_ORDER});
+      object = patchDirectChildScalarLossless(object, "Default", value, {cdata: true, insert: !!value, order: TEXT_DATA_OBJECT_CHILD_ORDER});
+      if (f.barcode.qr) {
+        const source = findDirectChildElementRangeLossless(object, "SrcField");
+        if (source) {
+          const previousName = getXmlAttributeValue(object.slice(source.start, source.openEnd), "SrcFieldName");
+          if (previousName === f.data.srcField) return object;
+          return patchCiffSrcFieldLossless(object, { srcField: f.data.srcField });
+        }
+      }
+      return patchCiffSrcFieldLossless(object, f.data);
+    });
+    const patch = f.barcode.qr ? patchQrProperties : patchCode128Properties;
+    return patchDirectChildBlockLossless(block, "Barcode", b => patch(b, f.barcode));
+  }
+  if (f.graphic) {
+    block = patchFirstDataObjectLossless(block, objectBlock => patchDirectChildScalarLossless(objectBlock, 'Default', f.data.defaultValue ?? '', { cdata: true }));
+    block = patchGraphicPropertiesLossless(block, f.graphic);
+  } else if (isDM) {
     const effectiveModuleSize = getDataMatrixEffectiveModuleSize(f, null, now);
     const bcH = resolveDataMatrixBcHForSave(f, now, effectiveModuleSize);
     block = setDataMatrixBcHInFieldBlockLossless(block, bcH);
@@ -1701,6 +1892,7 @@ function patchExistingFieldBlockNonInvasive(block, f, now = new Date(), calculat
     block = patchOffsetDateReferenceLossless(block, f, sourceFldType);
 
     block = patchTextFontLossless(block, f.text);
+    block = patchTextBlockLossless(block, f.block);
   }
 
   return block;
@@ -1819,6 +2011,12 @@ function buildFieldXmlOneLine(f, now = new Date(), calculatedData = null) {
   const logged = f.loggedField === undefined || f.loggedField === "Not Logged" ? ""
     : `<LoggedField>${escapeHtml(String(f.loggedField ?? ""))}</LoggedField>`;
 
+  if (f.graphic) {
+    return open + `<CLSID>${escapeHtml(f.graphic.clsid || '{6AE09851-D80F-11D4-8DAE-0050DAFE8A9F}')}</CLSID>` +
+      displayed + geometry + calcData + logged +
+      `<Data><Object Index="0" Static="1"><DataType>0</DataType>${buildCiffDefaultXml(f.data.defaultValue)}</Object></Data>` +
+      buildGraphicPropertiesXml(f.graphic) + '</Field>';
+  }
   if (f.fldType === "Barcode" && f.barcode?.dataMatrix) {
     const effectiveModuleSize = getDataMatrixEffectiveModuleSize(f, null, now);
     const bcH = resolveDataMatrixBcHForSave(f, now, effectiveModuleSize);
@@ -1842,7 +2040,10 @@ function buildFieldXmlOneLine(f, now = new Date(), calculatedData = null) {
     return barcode + `</Field>`;
   }
 
-  const base = open + displayed + geometry + calcData;
+  const blockClsid = f.block ? `<CLSID>${escapeHtml(f.block.clsid || '{9A1D9CED-4EA5-11D5-8DAE-0050DAFE8A9F}')}</CLSID>` : '';
+  const code128Clsid = f.barcode?.code128 ? `<CLSID>${escapeHtml(f.barcode.clsid || '{43C2458C-D5B0-11D4-800A-005004D10645}')}</CLSID>` : '';
+  const qrClsid = f.barcode?.qr ? `<CLSID>${escapeHtml(f.barcode.clsid || '{7A4AA4CF-F5CD-11D4-8DAE-0050DAFE8A9F}')}</CLSID>` : '';
+  const base = open + blockClsid + code128Clsid + qrClsid + displayed + geometry + calcData;
 
   const rules = getCiffTextSerializationRules(f);
   const attrs = buildCiffObjectAttributesXml(rules);
@@ -1863,14 +2064,17 @@ function buildFieldXmlOneLine(f, now = new Date(), calculatedData = null) {
 
   const counter = rules.includeCounter ? buildCiffCounterXml(f.data) : ``;
 
-  const data =
-    logged +
+  const data = logged + (Array.isArray(f.data.code128Segments)
+    ? `<Data>${f.data.code128Segments.map(buildCiffDataMatrixObjectXml).join("")}</Data>`
+    :
     `<Data><Object${attrs}><DataType>${rules.dataType}</DataType>` +
       buildCiffNativeObjectPropertiesXml(f.data) +
       `${max}${buildCiffDefaultXml(f.data.defaultValue)}${fixedLen}${varText}${srcData}${buildCiffSrcFieldXml(f.data)}${offsetDate}${counter}` +
-    `</Object></Data>`;
+    `</Object></Data>`);
 
-  const text = patchTextFontLossless("<Field><Text><Font/></Text></Field>", getCiffNewTextProperties(f))
+  if (f.barcode?.qr) return base + data + patchQrProperties("<Barcode><HR><HRFont/></HR><QR/></Barcode>", f.barcode) + "</Field>";
+  if (f.barcode?.code128) return base + data + patchCode128Properties("<Barcode><HR><HRFont/></HR><Code128/></Barcode>", f.barcode) + "</Field>";
+  const text = patchTextBlockLossless(patchTextFontLossless("<Field><Text><Font/></Text></Field>", getCiffNewTextProperties(f)), f.block)
     .replace(/^<Field>|<\/Field>$/g, "");
 
   return base + data + text + `</Field>`;
@@ -2749,15 +2953,6 @@ function guessDataType(fldType) {
     case "Barcode": return 5;
     default: return 0;
   }
-}
-
-function selectOrientation(value, onChange) {
-  const normalizedValue = normalizeOrientation(value);
-  return createMaterialSelect(
-    ALLOWED_ORIENTATIONS.map((deg) => ({ value: String(deg), label: `${deg}\u00B0` })),
-    String(normalizedValue),
-    (nextValue) => onChange(normalizeOrientation(nextValue))
-  );
 }
 
 function patchDataMatrixObjectsNonInvasive(fieldBlock, segments) {

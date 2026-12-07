@@ -3,8 +3,34 @@
 const nativeTextPreviewCache = new Map();
 const nativeTextPreviewPending = new Map();
 const nativeTextPreviewFailures = new Map();
+// Keep one successful entry per live field so an atomic scene can finish even
+// when its distinct text values exceed the shared LRU's capacity.
+const nativeTextPreviewFieldEntries = new WeakMap();
 const NATIVE_TEXT_PREVIEW_CACHE_LIMIT = 256;
 let nativeTextRefreshScheduled = false;
+let showPrinterDots = false;
+
+// Each cached font result already contains the printer bitmap at native dot
+// resolution. Decode it on demand and share it across zoom and selection.
+function paintPrinterDotText(node, entry) {
+  if (!entry.printerBitmap) {
+    const bitmap = new Image();
+    bitmap.src = entry.dataUrl;
+    entry.printerBitmap = bitmap;
+    entry.printerBitmapReady = bitmap.decode().then(() => true, () => false);
+  }
+  node.sceneFunc(function (context) {
+    if (entry.printerBitmap.complete && entry.printerBitmap.naturalWidth) {
+      context._context.imageSmoothingEnabled = false;
+      context.drawImage(entry.printerBitmap, 0, 0);
+    } else {
+      Konva.Path.prototype._sceneFunc.call(this, context);
+    }
+  });
+  if (!entry.printerBitmap.complete) {
+    entry.printerBitmapReady.then(ready => { if (ready) node.getLayer()?.batchDraw(); });
+  }
+}
 
 function getNativeTextRenderResolution() {
   // ClariSoft's editor passes its selected coder/format capabilities to
@@ -45,6 +71,22 @@ function getNativeTextRequest(field, value) {
     charSpace: Number(field.text?.charSpace) || 0,
     xRes: xResolution,
     yRes: yResolution,
+    ...(field.fldType === 'ComplexText' ? { block: getTextBlockRenderSettings(field) } : {}),
+  };
+}
+
+// Block dimensions are CIFF hundredths of a millimetre, independent of the
+// measured ink. Keep the same request for import, placement and the editor.
+function getTextBlockRenderSettings(field) {
+  const justification = { Left: 0, Centre: 1, Center: 1, Right: 2, Full: 3 }[field.block?.justification]
+    ?? (Number(field.block?.justification) || 0);
+  return {
+    width: Math.max(1, Number(field.block?.width) || Number(field.geom?.w) || 2000),
+    height: Math.max(1, Number(field.block?.height) || Number(field.geom?.h) || 2000),
+    minFontSize: Math.max(1, Number(field.block?.minFontSize) || 4),
+    justification,
+    hyphenation: Boolean(Number(field.block?.hyphenation)),
+    compatibility: Number(field.block?.compatibility) || 0,
   };
 }
 
@@ -59,6 +101,7 @@ function scheduleNativeTextPreviewRefresh() {
     nativeTextRefreshScheduled = false;
     // Only the current document is repainted; results for another tab stay cached.
     if (typeof renderObjects === 'function' && state.xmlDoc) {
+      if (typeof deferNativeCanvasPaintDuringDrag === 'function' && deferNativeCanvasPaintDuringDrag()) return;
       renderObjects();
       renderUI();
       refreshNativeTextInspectorGeometry();
@@ -81,8 +124,10 @@ function refreshNativeTextInspectorGeometry() {
 
 function syncNativeTextGeometry(field, entry) {
   if (!field?._nativeTextGeometryDirty || !entry || !field.geom) return false;
-  field.geom.w = Math.max(1, Math.round(entry.width * 10000 / entry.request.xRes));
-  field.geom.h = Math.max(1, Math.round(entry.height * 10000 / entry.request.yRes));
+  if (field.fldType !== 'ComplexText') {
+    field.geom.w = Math.max(1, Math.round(entry.width * 10000 / entry.request.xRes));
+    field.geom.h = Math.max(1, Math.round(entry.height * 10000 / entry.request.yRes));
+  }
   if (field._nativeTextFontDirty) {
     const families = { 0: 'DontCare', 16: 'Roman', 32: 'Swiss', 48: 'Modern', 64: 'Script', 80: 'Decorative' };
     const family = families[entry.fontFamily];
@@ -96,13 +141,18 @@ function syncNativeTextGeometry(field, entry) {
 }
 
 function requestNativeTextPreview(field, value) {
-  if (!globalThis.glyphFonts?.render || field.fldType === 'Barcode') return null;
+  if (!globalThis.glyphFonts?.render || field.fldType === 'Barcode' || field.graphic || /Graphic$/.test(field.fldType)) return null;
   const request = getNativeTextRequest(field, value);
   const key = JSON.stringify(request);
-  const cached = nativeTextPreviewCache.get(key);
+  const previous = nativeTextPreviewFieldEntries.get(field);
+  const cached = nativeTextPreviewCache.get(key) || (previous?.key === key ? previous.entry : null);
   if (cached) {
     nativeTextPreviewCache.delete(key);
     nativeTextPreviewCache.set(key, cached);
+    while (nativeTextPreviewCache.size > NATIVE_TEXT_PREVIEW_CACHE_LIMIT) {
+      nativeTextPreviewCache.delete(nativeTextPreviewCache.keys().next().value);
+    }
+    nativeTextPreviewFieldEntries.set(field, { key, entry: cached });
     syncNativeTextGeometry(field, cached);
     return cached;
   }
@@ -118,6 +168,7 @@ function requestNativeTextPreview(field, value) {
         await bitmap.decode();
       }
       const entry = { ...result, image: bitmap, request };
+      nativeTextPreviewFieldEntries.set(field, { key, entry });
       nativeTextPreviewCache.set(key, entry);
       while (nativeTextPreviewCache.size > NATIVE_TEXT_PREVIEW_CACHE_LIMIT) {
         nativeTextPreviewCache.delete(nativeTextPreviewCache.keys().next().value);
@@ -125,6 +176,7 @@ function requestNativeTextPreview(field, value) {
       // Re-evaluate keys to reject old results after editing, undo or switching tabs.
       for (const current of state.fields) {
         if (current.fldType !== 'Barcode' && getNativeTextCacheKey(current, makePreviewText(current)) === key) {
+          nativeTextPreviewFieldEntries.set(current, { key, entry });
           syncNativeTextGeometry(current, entry);
         }
       }
@@ -135,6 +187,9 @@ function requestNativeTextPreview(field, value) {
         nativeTextPreviewFailures.delete(nativeTextPreviewFailures.keys().next().value);
       }
       console.warn('Native text preview unavailable:', error);
+      // Release an atomic canvas paint to the browser fallback after a genuine
+      // failure; a pending font request must never leave the scene waiting.
+      scheduleNativeTextPreviewRefresh();
     }).finally(() => nativeTextPreviewPending.delete(key));
     nativeTextPreviewPending.set(key, pending);
   }
@@ -186,9 +241,40 @@ function getNativeTextPreviewOffset(field, entry, width, height, fieldWidth, fie
   return { x: dx, y: dy };
 }
 
+function makeCachedNativeTextPath(entry, options) {
+  const Path = Konva.Path;
+  // The bundled Path reads its parsed commands without changing them. Keep
+  // those commands with the bounded native-preview entry, rather than parse
+  // the same outline again for every zoom, selection or canvas refresh.
+  // Leave other Konva paths and alternate/test implementations untouched.
+  if (typeof Path.prototype._readDataAttribute !== 'function') return new Path(options);
+  if (!entry.pathConstructor || !(entry.pathConstructor.prototype instanceof Path)) {
+    entry.pathConstructor = class extends Path {
+      _readDataAttribute() {
+        if (this.data() === entry.outlinePath && entry.parsedPath?.data === entry.outlinePath) {
+          this.dataArray = entry.parsedPath.commands;
+          this.pathLength = entry.parsedPath.length;
+          return;
+        }
+        super._readDataAttribute();
+        if (this.data() === entry.outlinePath) {
+          entry.parsedPath = { data: entry.outlinePath, commands: this.dataArray, length: this.pathLength };
+        }
+      }
+    };
+  }
+  const node = new entry.pathConstructor(options);
+  if (showPrinterDots && entry.dataUrl) paintPrinterDotText(node, entry);
+  return node;
+}
+
 function makeNativeTextPreviewNode(field, value, fieldWidth, fieldHeight) {
   const entry = requestNativeTextPreview(field, value);
   if (!entry) return null;
+  return createNativeTextPreviewNode(field, entry, fieldWidth, fieldHeight);
+}
+
+function createNativeTextPreviewNode(field, entry, fieldWidth, fieldHeight) {
   // Original Draw rotates the dot bitmap before converting each axis to CIFF
   // units. PreviewContent supplies the rotation, so quarter turns must exchange
   // the local scales to preserve that order with unequal target resolutions.
@@ -200,7 +286,7 @@ function makeNativeTextPreviewNode(field, value, fieldWidth, fieldHeight) {
   const scaleX = vector ? width / entry.width : 1;
   const scaleY = vector ? height / entry.height : 1;
   const node = vector
-    ? new Konva.Path({
+    ? makeCachedNativeTextPath(entry, {
       name: 'PreviewValue', data: entry.outlinePath, fill: '#000',
       x: offset.x, y: offset.y, scaleX, scaleY,
       listening: false, perfectDrawEnabled: false,
@@ -210,10 +296,12 @@ function makeNativeTextPreviewNode(field, value, fieldWidth, fieldHeight) {
       x: offset.x, y: offset.y, width, height,
       listening: false, perfectDrawEnabled: false,
     });
+  node._ciffNativeTextEntry = entry;
   if (vector) {
     // Selection and rotation use the ClariSoft cell, not individual ink bounds.
     // Canvas draws the outline again at each zoom, without enlarging a bitmap.
     node.getSelfRect = () => ({ x: 0, y: 0, width: entry.width, height: entry.height });
+    if (field.fldType === 'ComplexText') clipNativeTextBlockPath(node, entry);
   }
   node._ciffPreviewTextStyle = {
     native: true,
@@ -223,5 +311,32 @@ function makeNativeTextPreviewNode(field, value, fieldWidth, fieldHeight) {
     fontSize: vector ? entry.height : height,
     scaleX, scaleY,
   };
+  if (field.fldType === 'ComplexText') {
+    // Handles describe the editable CIFF frame, not its rounded printer dots.
+    // Counteract the ink's native dot offset inside the selection rectangle.
+    const frameWidth = fieldWidth ?? mmToPx((Number(field.geom?.w) || 0) / 100);
+    const frameHeight = fieldHeight ?? mmToPx((Number(field.geom?.h) || 0) / 100);
+    node._ciffPreviewTextStyle.measuredTextBounds = {
+      x: -offset.x / scaleX, y: -offset.y / scaleY,
+      width: frameWidth / scaleX, height: frameHeight / scaleY,
+    };
+  }
+  return node;
+}
+
+// Native outlines include complete glyphs; the bitmap frame clips their ink.
+// Share that frame with the placement ghost so both previews paint identically.
+function clipNativeTextBlockPath(node, entry) {
+  node.getSelfRect = () => ({ x: 0, y: 0, width: entry.width, height: entry.height });
+  if (!node.sceneFunc) return node;
+  const draw = node.sceneFunc() || Konva.Path.prototype._sceneFunc;
+  node.sceneFunc(function (context) {
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, entry.width, entry.height);
+    context.clip();
+    draw.call(this, context);
+    context.restore();
+  });
   return node;
 }

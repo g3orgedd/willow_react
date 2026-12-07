@@ -91,8 +91,10 @@ test('a changed font safely round-trips CDATA terminators and style changes reta
 test('preview measurement and drawing use the same face, style and YMag for every text type', () => {
   const runtime = createProductionCiffRuntime(encode(reference));
   const measured = [];
+  const released = [];
   class TextNode {
     constructor(options) { this.options = options; measured.push(options); }
+    destroy() { released.push(this.options); }
     getClientRect() { return { x: 0, y: 0, width: this.options.text.length * 12, height: this.options.fontSize }; }
     x(value) { if (value != null) this.options.x = value; return this.options.x; }
     y(value) { if (value != null) this.options.y = value; return this.options.y; }
@@ -107,6 +109,7 @@ test('preview measurement and drawing use the same face, style and YMag for ever
     assert.equal(style.scaleY, 1.5);
     assert.equal(measured.at(-1).fontFamily, style.fontFamily);
     assert.equal(measured.at(-1).fontStyle, style.fontStyle);
+    assert.equal(released.at(-1), measured.at(-1), 'release the detached measurement node');
     const node = runtime.context.makePreviewNode(field, 120, 48);
     assert.equal(node.options.fontFamily, style.fontFamily);
     assert.equal(node.options.fontStyle, style.fontStyle);

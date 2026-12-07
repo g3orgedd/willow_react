@@ -106,7 +106,7 @@ test('Precision Move CSS uses a framed, aligned grid with comfortably sized cont
   const button = extractBalancedBlock(styles, '.precisionMoveButton {');
   const hover = extractBalancedBlock(styles, '.precisionMoveButton:hover:not(:disabled) {');
   const pressed = extractBalancedBlock(styles, '.precisionMoveButton:active:not(:disabled),');
-  const focus = extractBalancedBlock(styles, '.precisionMoveButton:focus-visible {');
+  const focus = extractBalancedBlock(styles, '.precisionMoveButton:focus-visible:where(:not([data-no-focus-ring])) {');
   const disabled = extractBalancedBlock(styles, '.precisionMoveButton:disabled {');
   const step = extractBalancedBlock(styles, '.precisionMoveStep {');
 

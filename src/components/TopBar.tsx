@@ -1,3 +1,7 @@
+import { PrinterConfigButton } from './PrinterConfigModal';
+import { TemplateVersions } from './TemplateVersions';
+import { TemplateLibrary } from './TemplateLibrary';
+
 export function TopBar() {
   return (
   <header className="topbar">
@@ -18,7 +22,7 @@ export function TopBar() {
           <span>Create</span>
         </button>
 
-        <button id="btnOpenFile" className="btn btn--ghost topbarAction" type="button" aria-label="Open file">
+        <button id="btnOpenFile" className="btn btn--tonal topbarAction" type="button" aria-label="Open file">
           <img className="buttonIcon" src="/resourses/Icons/upload_file_24dp.svg" alt="" aria-hidden="true" />
           <span>Open</span>
         </button>
@@ -43,13 +47,21 @@ export function TopBar() {
 
     <div className="topbar__actions topbar__actions--utility">
       <div className="utilityGroup utilityGroup--history">
-        <button id="btnUndo" className="btn btn--ghost btn--icon" type="button" aria-label="Undo">
+        <button id="btnUndo" className="btn btn--ghost btn--icon topbarUtilityButton" type="button" aria-label="Undo">
           <img className="iconButton__icon" src="/resourses/Icons/undo_24dp.svg" alt="" aria-hidden="true" />
         </button>
 
-        <button id="btnRedo" className="btn btn--ghost btn--icon" type="button" aria-label="Redo">
+        <button id="btnRedo" className="btn btn--ghost btn--icon topbarUtilityButton" type="button" aria-label="Redo">
           <img className="iconButton__icon" src="/resourses/Icons/redo_24dp.svg" alt="" aria-hidden="true" />
         </button>
+      </div>
+
+      <span className="topbarDivider" aria-hidden="true" />
+
+      <div className="utilityGroup utilityGroup--dialogs">
+        <TemplateLibrary />
+        <PrinterConfigButton />
+        <TemplateVersions />
       </div>
 
       <span className="topbarDivider" aria-hidden="true" />

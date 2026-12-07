@@ -56,7 +56,7 @@ function createDefaultTemplatePresetDraft() {
     creationKind: null,
     base: { printerModel, printMode: TEMPLATE_PRESET_DEFAULT_PRINT_MODE, widthMm, heightMm },
     dataSourceMode: null,
-    partyCode: { withBoxCounter: false, gtinFieldName: "GTIN2" },
+    partyCode: { withBoxCounter: false, gtinFieldName: "GTIN", withWeight: false },
     dataMatrix: { symbolSize: "22X22", snValue: "000000", moduleSize: 0.5 },
     fields: {
       party: textField("00000000", null),
@@ -79,7 +79,8 @@ function normalizeTemplatePresetDraft(raw = {}) {
     dataMatrix: { ...defaults.dataMatrix, ...(raw.dataMatrix || {}) },
     partyCode: {
       withBoxCounter: raw.partyCode?.withBoxCounter === true,
-      gtinFieldName: raw.partyCode?.gtinFieldName === "GTIN" ? "GTIN" : "GTIN2"
+      withWeight: raw.partyCode?.withWeight === true,
+      gtinFieldName: raw.partyCode?.gtinFieldName === "GTIN2" ? "GTIN2" : "GTIN"
     },
     fields: {}
   };
@@ -97,7 +98,7 @@ function normalizeTemplatePresetDraft(raw = {}) {
   draft.base.heightMm = Number(draft.base.heightMm);
   draft.dataMatrix.symbolSize = normalizeDataMatrixSymbolSizeValue(draft.dataMatrix.symbolSize, "");
   draft.dataMatrix.snValue = draft.dataSourceMode === "party-code"
-    ? "0000000000"
+    ? "000000"
     : draft.dataMatrix.snValue === "0000000000000" ? "0000000000000" : "000000";
   draft.dataMatrix.moduleSize = Number(draft.dataMatrix.moduleSize);
   if (draft.dataSourceMode === "server-full") {
@@ -192,8 +193,8 @@ function createDataMatrixHelperFields(config) {
   return composition.requiredSegments.map((name) => createPresetHelperField(name, values[name] || ""));
 }
 
-function createPartyCodeHelperFields(withBoxCounter = false, gtinFieldName = "GTIN2") {
-  const composition = getPartyCodeComposition(withBoxCounter, gtinFieldName);
+function createPartyCodeHelperFields(withBoxCounter = false, gtinFieldName = "GTIN2", withWeight = false) {
+  const composition = getPartyCodeComposition(withBoxCounter, gtinFieldName, withWeight);
   return composition.requiredSegments.map((name) => {
     const spec = composition.helperSpecs[name];
     const value = spec.defaultValue;
@@ -508,10 +509,10 @@ function generateTemplatePreset(input) {
   }
   const partyCode = draft.dataSourceMode === "party-code";
   const helperFields = partyCode
-    ? createPartyCodeHelperFields(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName)
+    ? createPartyCodeHelperFields(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName, draft.partyCode.withWeight)
     : createDataMatrixHelperFields(draft.dataMatrix);
   const fieldMap = new Map(helperFields.map((field) => [field.name, field]));
-  const dmField = createDataMatrixField(draft.dataMatrix, fieldMap, partyCode ? getPartyCodeComposition(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName) : null);
+  const dmField = createDataMatrixField(draft.dataMatrix, fieldMap, partyCode ? getPartyCodeComposition(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName, draft.partyCode.withWeight) : null);
   if (partyCode && draft.fields.productDate.enabled) fieldMap.get("PRODUCT_DATE").printed = true;
   const dateOffsets = [];
   const additionalFields = TEMPLATE_PRESET_FIELD_ORDER
@@ -584,6 +585,15 @@ const BUILDER_COPY = {
   en: {
     choose: "Choose how to create a template.", base: "Template settings", source: "Data source", dm: "DataMatrix settings",
     fields: "Additional fields", summary: "Review and create", back: "Back", next: "Next", create: "Create", cancel: "Cancel",
+    close: "Close", step: "Step {current} of {total}", progress: "Template creation progress",
+    selectedFields: "Selected: {selected} of {total}", noFields: "None selected",
+    offsetSummary: "Offset: {years} years, {months} months, {days} days", localeEn: "English", localeRu: "Russian", printerInput: "Printer input",
+    invalidWidth: "Width must be greater than 0 and no more than {max} mm.",
+    invalidHeight: "Height must be greater than 0 and no more than {max} mm.",
+    printerRequired: "Select a printer model.", printModeRequired: "Select a print mode.",
+    creationKindRequired: "Select how to create the template.", sourceRequired: "Select a data source.",
+    symbolRequired: "Select a supported DataMatrix format.", snRequired: "Select an SN length of 6 or 13.",
+    invalidModuleSize: "Select a valid module size.", offsetRequired: "Enter numeric values for the date offset.",
     empty: "Blank template", preset: "Template builder", server: "Server", printer: "Printer",
     overflow: "Objects do not fit: {names}. Increase the template size or reduce the field set.",
     required: "Complete the required settings before continuing.", composition: "Segments: {segments}",
@@ -594,10 +604,9 @@ const BUILDER_COPY = {
     sourcePartyCode: "Batch code", sourcePartyCodeDescription: "DataMatrix with GTIN or GTIN2, production date and batch number entered on the printer.",
     partyGtinField: "GTIN field",
     partyBoxCounter: "Box counter", partyCounterOff: "No counter", partyCounterOn: "With counter",
+    partyWeight: "Weight", partyWeightOff: "Without weight", partyWeightOn: "With weight",
     partyWithCounter: "Batch code with box counter", partyWithoutCounter: "Batch code without box counter",
-    partyDataHint: "SN: up to 12 characters (initial value: 10 zeros). Production date: 6 characters.",
-    partyCounterHint: "SN: up to 12 characters (initial value: 10 zeros). Production date: 6 characters. Box counter: 5 characters.",
-    partySerialNumber: "SN: up to 12 characters, initial value 0000000000",
+    partySerialNumber: "SN: no character limit, initial value 000000",
     fieldDateMode: "Date mode", dateCurrent: "Current date", dateCalculated: "Calculated date",
     fieldFormat: "Format", fieldSeparator: "Separator", offsetYears: "Years", offsetMonths: "Months", offsetDays: "Days",
     dmSymbol: "Code format", dmSn: "SN value", dmModuleSize: "Module size",
@@ -610,20 +619,28 @@ const BUILDER_COPY = {
   ru: {
     choose: "Выберите способ создания шаблона.", base: "Настройки шаблона", source: "Источник данных", dm: "Настройки DataMatrix",
     fields: "Дополнительные поля", summary: "Проверка и создание", back: "Назад", next: "Далее", create: "Создать", cancel: "Отмена",
+    close: "Закрыть", step: "Шаг {current} из {total}", progress: "Прогресс создания шаблона",
+    selectedFields: "Выбрано: {selected} из {total}", noFields: "Не выбраны",
+    offsetSummary: "Смещение: {years} г., {months} мес., {days} дн.", localeEn: "Английский", localeRu: "Русский", printerInput: "Ввод на принтере",
+    invalidWidth: "Ширина должна быть больше 0 и не превышать {max} мм.",
+    invalidHeight: "Высота должна быть больше 0 и не превышать {max} мм.",
+    printerRequired: "Выберите модель принтера.", printModeRequired: "Выберите режим печати.",
+    creationKindRequired: "Выберите способ создания шаблона.", sourceRequired: "Выберите источник данных.",
+    symbolRequired: "Выберите поддерживаемый формат DataMatrix.", snRequired: "Выберите длину SN: 6 или 13.",
+    invalidModuleSize: "Выберите допустимый размер модуля.", offsetRequired: "Укажите числовые значения смещения даты.",
     empty: "Пустой шаблон", preset: "Конструктор", server: "Сервер", printer: "Принтер",
     overflow: "Не помещаются объекты: {names}. Увеличьте шаблон или сократите набор полей.",
     required: "Заполните обязательные настройки.", composition: "Сегменты: {segments}",
     kindEmpty: "Пустой шаблон", kindEmptyDescription: "Создать пустой шаблон для ручного редактирования.",
-    kindPreset: "Конструктор шаблона", kindPresetDescription: "Создать готовый с DataMatrix и полями.",
+    kindPreset: "Конструктор шаблона", kindPresetDescription: "Создать шаблон с DataMatrix и готовыми полями.",
     sourceServerFull: "Все данные с сервера", sourceServerFullDescription: "DataMatrix и все выбранные переменные поля передаются сервером.",
     sourcePrinterRest: "Только DataMatrix с сервера", sourcePrinterRestDescription: "Сервер передаёт DataMatrix, а даты, время и операторские поля формируются принтером.",
     sourcePartyCode: "Партионный код", sourcePartyCodeDescription: "DataMatrix с GTIN или GTIN2, датой производства и номером партии, вводимыми на принтере.",
     partyGtinField: "Поле GTIN",
     partyBoxCounter: "Счётчик коробов", partyCounterOff: "Без счётчика", partyCounterOn: "Со счётчиком",
+    partyWeight: "Вес", partyWeightOff: "Без веса", partyWeightOn: "С весом",
     partyWithCounter: "Партионный код со счётчиком коробов", partyWithoutCounter: "Партионный код без счётчика коробов",
-    partyDataHint: "SN: до 12 символов (начальное значение — 10 нулей). Дата производства: 6 символов.",
-    partyCounterHint: "SN: до 12 символов (начальное значение — 10 нулей). Дата производства: 6 символов. Счётчик коробов: 5 символов.",
-    partySerialNumber: "SN: до 12 символов, начальное значение 0000000000",
+    partySerialNumber: "SN: без ограничения символов, начальное значение 000000",
     fieldDateMode: "Режим даты", dateCurrent: "Текущая дата", dateCalculated: "Расчётная дата",
     fieldFormat: "Формат", fieldSeparator: "Сепаратор", offsetYears: "Годы", offsetMonths: "Месяцы", offsetDays: "Дни",
     dmSymbol: "Формат кода", dmSn: "Значение SN", dmModuleSize: "Размер модуля",
@@ -656,9 +673,11 @@ const BUILDER_I18N_KEYS = {
   "builder.source.partyCodeDescription": "sourcePartyCodeDescription",
   "builder.party.gtinField": "partyGtinField",
   "builder.party.boxCounter": "partyBoxCounter",
+  "builder.party.weight": "partyWeight",
+  "builder.party.weightOff": "partyWeightOff",
+  "builder.party.weightOn": "partyWeightOn",
   "builder.party.counterOff": "partyCounterOff",
   "builder.party.counterOn": "partyCounterOn",
-  "builder.party.dataHint": "partyDataHint",
   "builder.field.dateMode": "fieldDateMode",
   "builder.date.current": "dateCurrent",
   "builder.date.calculated": "dateCalculated",
@@ -674,6 +693,7 @@ const BUILDER_I18N_KEYS = {
 
 let templateBuilderDraft = createDefaultTemplatePresetDraft();
 let templateBuilderStep = 0;
+let templateBuilderRenderedStep = null;
 
 function writeTemplateBuilderBaseControls(base = templateBuilderDraft.base) {
   if (elNewTemplatePrinterModel) elNewTemplatePrinterModel.value = base.printerModel;
@@ -752,9 +772,34 @@ function setTemplateBuilderRevealState(element, expanded) {
   if ("inert" in element) element.inert = !expanded;
 }
 
+// View-independent policy. Rust replaces this oracle in the production build.
+function getTemplateBuilderControlsModel(draft, generations) {
+  const partyCode = draft.dataSourceMode === "party-code";
+  const fields = Object.fromEntries(TEMPLATE_PRESET_FIELD_ORDER.map(([key]) => [key, {
+    available: isTemplatePresetFieldAvailable(key, draft.dataSourceMode)
+  }]));
+  const dates = Object.fromEntries(TEMPLATE_PRESET_DATE_KEYS.map(key => {
+    const enabled = !!draft.fields[key].enabled;
+    const serverFull = draft.dataSourceMode === "server-full" || partyCode;
+    const present = Object.hasOwn(generations, key);
+    const generation = ["printer-current", "printer-offset"].includes(generations[key])
+      ? generations[key] : key === "expirationDate" ? "printer-offset" : "printer-current";
+    return [key, { generation, settingsVisible: enabled && !serverFull,
+      offsetVisible: enabled && !serverFull && present && generation === "printer-offset" }];
+  }));
+  const available = TEMPLATE_PRESET_FIELD_ORDER.filter(([key]) => fields[key].available);
+  return { partyCode, fields, dates, selected: available.filter(([key]) => draft.fields[key].enabled).length, total: available.length };
+}
+
 function syncTemplateBuilderConditionalControls() {
   const draft = readTemplateBuilderDraft();
-  const partyCode = draft.dataSourceMode === "party-code";
+  const generations = {};
+  TEMPLATE_PRESET_DATE_KEYS.forEach(key => {
+    const element = document.querySelector(`[data-builder-date-generation="${key}"]`);
+    if (element) generations[key] = element.value;
+  });
+  const controls = getTemplateBuilderControlsModel(draft, generations);
+  const partyCode = controls.partyCode;
   if ($("builderPartyGtinRow")) $("builderPartyGtinRow").hidden = !partyCode;
   document.querySelectorAll("[data-builder-party-gtin]").forEach((button) => {
     const isActive = button.dataset.builderPartyGtin === draft.partyCode.gtinFieldName;
@@ -762,20 +807,22 @@ function syncTemplateBuilderConditionalControls() {
     button.setAttribute("aria-pressed", String(isActive));
   });
   if ($("builderPartyOptions")) $("builderPartyOptions").hidden = !partyCode;
+  if ($("builderPartyWeightOptions")) $("builderPartyWeightOptions").hidden = !partyCode;
+  document.querySelectorAll("[data-builder-party-weight]").forEach((button) => {
+    const isActive = (button.dataset.builderPartyWeight === "true") === draft.partyCode.withWeight;
+    button.classList.toggle("fieldFilter__button--active", isActive);
+    button.setAttribute("aria-pressed", String(isActive));
+  });
   document.querySelectorAll("[data-builder-box-counter]").forEach((button) => {
     const isActive = (button.dataset.builderBoxCounter === "true") === draft.partyCode.withBoxCounter;
     button.classList.toggle("fieldFilter__button--active", isActive);
     button.setAttribute("aria-pressed", String(isActive));
   });
   if ($("builderSnLengthRow")) $("builderSnLengthRow").hidden = partyCode;
-  if ($("builderPartyDataHint")) {
-    $("builderPartyDataHint").hidden = !partyCode;
-    $("builderPartyDataHint").textContent = builderCopy(draft.partyCode.withBoxCounter ? "partyCounterHint" : "partyDataHint");
-  }
   TEMPLATE_PRESET_FIELD_ORDER.forEach(([key, defaultName]) => {
     const checkbox = document.querySelector(`[data-builder-field="${key}"]`);
     const choice = checkbox?.closest(".builderFieldChoice");
-    const available = isTemplatePresetFieldAvailable(key, draft.dataSourceMode);
+    const available = controls.fields[key].available;
     if (choice) choice.hidden = !available;
     if (checkbox) {
       checkbox.disabled = !available;
@@ -789,23 +836,25 @@ function syncTemplateBuilderConditionalControls() {
   });
   TEMPLATE_PRESET_DATE_KEYS.forEach((key) => {
     const settings = document.querySelector(`[data-builder-settings="${key}"]`);
-    const enabled = !!draft.fields[key].enabled;
-    const serverFull = draft.dataSourceMode === "server-full" || partyCode;
-    setTemplateBuilderRevealState(settings, enabled && !serverFull);
+    const model = controls.dates[key];
+    setTemplateBuilderRevealState(settings, model.settingsVisible);
     const generation = document.querySelector(`[data-builder-date-generation="${key}"]`);
     if (generation) {
       generation.disabled = false;
-      if (!["printer-current", "printer-offset"].includes(generation.value)) {
-        generation.value = key === "expirationDate" ? "printer-offset" : "printer-current";
-      }
+      if (generation.value !== model.generation) generation.value = model.generation;
       if (typeof syncCustomSelectControl === "function") syncCustomSelectControl(generation);
     }
     const offset = document.querySelector(`[data-builder-offset="${key}"]`);
-    setTemplateBuilderRevealState(offset, enabled && !serverFull && generation?.value === "printer-offset");
+    setTemplateBuilderRevealState(offset, model.offsetVisible);
   });
   const timeCheckbox = document.querySelector('[data-builder-field="time"]');
   const timeSettings = document.querySelector('[data-builder-settings="time"]');
   setTemplateBuilderRevealState(timeSettings, !!timeCheckbox?.checked && !timeCheckbox?.disabled);
+  const fieldCount = $("builderFieldsCount");
+  if (fieldCount) fieldCount.textContent = builderCopy("selectedFields", {
+    selected: controls.selected,
+    total: controls.total
+  });
 }
 
 function escapeTemplateBuilderSummaryHtml(value) {
@@ -818,29 +867,61 @@ function escapeTemplateBuilderSummaryHtml(value) {
   })[character]);
 }
 
+// Domain presentation decisions; Rust replaces this legacy oracle in production.
+function getTemplateBuilderSummaryModel(draft) {
+  const partyCode = draft.dataSourceMode === "party-code";
+  const selected = TEMPLATE_PRESET_FIELD_ORDER.filter(([key]) => isTemplatePresetFieldAvailable(key, draft.dataSourceMode) && draft.fields[key].enabled).map(([key, name]) => {
+    const field = draft.fields[key];
+    let details;
+    if (draft.dataSourceMode === "server-full") details = [{ key: "server" }];
+    else if (partyCode) details = [{ key: "printerInput" }];
+    else if (key === "time") details = [{ key: "printer" }, { text: field.format.replace(/:/g, field.separator) }];
+    else {
+      details = [{ key: field.generation === "printer-offset" ? "dateCalculated" : "dateCurrent" }, { text: field.format.replace(/\//g, field.separator) }];
+      if (field.format.includes("MMM")) details.push({ key: field.locale === "ru" ? "localeRu" : "localeEn" });
+      if (field.generation === "printer-offset") details.push({ key: "offsetSummary", values: field.offset });
+    }
+    return { key, label: TEMPLATE_PRESET_FIELD_LABEL_KEYS[key] || name, details };
+  });
+  return { partyCode, selected, symbolSize: String(draft.dataMatrix.symbolSize || "").replace(/X/i, " × "),
+    sourceLabel: partyCode ? "sourcePartyCode" : draft.dataSourceMode === "server-full" ? "sourceServerFull" : "sourcePrinterRest",
+    sourceDescription: partyCode ? "sourcePartyCodeDescription" : draft.dataSourceMode === "server-full" ? "sourceServerFullDescription" : "sourcePrinterRestDescription" };
+}
+
+function getTemplateBuilderStepModel(draft, step, kinds, sources, progress) {
+  const titles = ["choose", "base", "source", "dm", "fields", "summary"];
+  const stepCount = draft.creationKind === "empty" ? 1 : 5;
+  const create = draft.creationKind === "empty" && step === 1 || step === 5;
+  const choices = (values, selected, fallback) => values.map(value => ({ selected: value === selected, tabIndex: value === selected || (!selected && value === fallback) ? 0 : -1 }));
+  return { title: titles[step], stepCount, hideProgress: step === 0, showProgressText: !!step, create,
+    kinds: choices(kinds, draft.creationKind, "empty"), sources: choices(sources, draft.dataSourceMode, "server-full"),
+    progress: progress.map(value => ({ hidden: value > stepCount, complete: value < step, current: value === step, title: titles[value] })) };
+}
+
+function getTemplateBuilderNavigationIndex(index, length, key, shift = false, tab = false) {
+  if (tab) return index < 0 ? (shift ? length - 1 : 0) : (index + (shift ? -1 : 1) + length) % length;
+  return key === "Home" ? 0 : key === "End" ? length - 1 : (index + (["ArrowDown", "ArrowRight"].includes(key) ? 1 : -1) + length) % length;
+}
+
 function renderTemplateBuilderSummary() {
   const draft = readTemplateBuilderDraft();
   const preview = generateTemplatePreset(draft);
   const summary = $("builderSummary");
   const validation = $("builderValidation");
   if (summary) {
-    const selected = TEMPLATE_PRESET_FIELD_ORDER.filter(([key]) => (
-      isTemplatePresetFieldAvailable(key, draft.dataSourceMode) && draft.fields[key].enabled
-    ));
+    const model = getTemplateBuilderSummaryModel(draft);
+    const selected = model.selected;
     const summaryText = escapeTemplateBuilderSummaryHtml;
-    const symbolSize = String(draft.dataMatrix.symbolSize || "").replace(/X/i, " × ");
-    const sourceLabel = draft.dataSourceMode === "party-code"
-      ? builderCopy(draft.partyCode.withBoxCounter ? "partyWithCounter" : "partyWithoutCounter")
-      : draft.dataSourceMode === "server-full"
-      ? builderCopy("sourceServerFull")
-      : builderCopy("sourcePrinterRest");
-    const additionalFields = selected.length ? `
+    const symbolSize = model.symbolSize;
+    const partyCode = model.partyCode;
+    const sourceLabel = builderCopy(model.sourceLabel);
+    const row = (label, value) => `<div class="builderSummary__row"><dt>${summaryText(label)}</dt><dd>${summaryText(value)}</dd></div>`;
+    const fieldDetails = item => item.details.map(part => part.key ? builderCopy(part.key, part.values) : part.text).join(" · ");
+    const additionalFields = `
       <section class="builderSummary__section">
         <h3 class="builderSummary__sectionTitle">${summaryText(builderCopy("summaryAdditionalFields"))}</h3>
-        <div class="builderSummary__fields">
-          ${selected.map(([key, name]) => `<span>${summaryText(builderCopy(TEMPLATE_PRESET_FIELD_LABEL_KEYS[key] || name))}</span>`).join("")}
-        </div>
-      </section>` : "";
+        ${selected.length ? `<dl class="builderSummary__rows">${selected.map(item => row(builderCopy(item.label), fieldDetails(item))).join("")}</dl>` : `<div class="builderSummary__source">${summaryText(builderCopy("noFields"))}</div>`}
+      </section>`;
     summary.innerHTML = `
       <section class="builderSummary__section">
         <h3 class="builderSummary__sectionTitle">${summaryText(builderCopy("summaryTemplate"))}</h3>
@@ -856,19 +937,30 @@ function renderTemplateBuilderSummary() {
           <div class="builderSummary__row"><dt>${summaryText(builderCopy("summaryCodeFormat"))}</dt><dd>${summaryText(symbolSize)}</dd></div>
           <div class="builderSummary__row"><dt>${summaryText(builderCopy("summaryModuleSize"))}</dt><dd>${summaryText(formatDataMatrixModuleSize(draft.dataMatrix.moduleSize))}</dd></div>
           <div class="builderSummary__row"><dt>${summaryText(builderCopy("summarySerialNumber"))}</dt><dd>${summaryText(draft.dataSourceMode === "party-code" ? builderCopy("partySerialNumber") : `SN ${draft.dataMatrix.snValue.length}`)}</dd></div>
+          ${partyCode ? [
+            row(builderCopy("partyGtinField"), draft.partyCode.gtinFieldName),
+            row(builderCopy("partyBoxCounter"), builderCopy(draft.partyCode.withBoxCounter ? "partyCounterOn" : "partyCounterOff")),
+            row(builderCopy("partyWeight"), builderCopy(draft.partyCode.withWeight ? "partyWeightOn" : "partyWeightOff"))
+          ].join("") : ""}
         </dl>
       </section>
       <section class="builderSummary__section">
         <h3 class="builderSummary__sectionTitle">${summaryText(builderCopy("summaryDataSource"))}</h3>
         <div class="builderSummary__source">${summaryText(sourceLabel)}</div>
-        ${draft.dataSourceMode === "party-code" ? `<p class="note">${summaryText(getPartyCodeComposition(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName).requiredSegments.join(" → "))}</p>` : ""}
+        <p class="note">${summaryText(builderCopy(model.sourceDescription))}</p>
+        ${draft.dataSourceMode === "party-code" ? `<p class="note">${summaryText(getPartyCodeComposition(draft.partyCode.withBoxCounter, draft.partyCode.gtinFieldName, draft.partyCode.withWeight).requiredSegments.join(" → "))}</p>` : ""}
       </section>
       ${additionalFields}`;
   }
   if (validation) {
-    validation.textContent = preview.layout?.overflowFieldNames?.length
-      ? builderCopy("overflow", { names: preview.layout.overflowFieldNames.join(", ") })
-      : "";
+    validation.textContent = preview.issues.filter((issue) => issue.severity === "error").map((issue) => (
+      issue.code === "layoutOverflow"
+        ? builderCopy("overflow", { names: issue.details.join(", ") })
+        : builderCopy(issue.code, {
+          max: (getTemplateMaxImageWidthInternal(draft.base.printerModel) / 100).toFixed(2),
+          ...(issue.code === "invalidHeight" ? { max: (getTemplateMaxImageHeightInternal(draft.base.printerModel) / 100).toFixed(2) } : {})
+        })
+    )).join(" ");
   }
   return preview;
 }
@@ -887,22 +979,61 @@ function getTemplateBuilderStepValidity() {
   return true;
 }
 
+function cancelTemplateBuilderResize() {
+  const card = elNewTemplateModal?.querySelector(".templateWizard");
+  card?.getAnimations().filter((animation) => animation.id === "template-builder-resize")
+    .forEach((animation) => animation.cancel());
+}
+
+function beginTemplateBuilderResize() {
+  const card = elNewTemplateModal?.querySelector(".templateWizard");
+  if (!card || elNewTemplateModal.classList.contains("hidden") || typeof card.animate !== "function") return () => {};
+  // A rapid reversal starts at the height currently on screen.
+  const previousHeight = card.getBoundingClientRect().height;
+  cancelTemplateBuilderResize();
+  if (!previousHeight || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return () => {};
+  return () => {
+    const nextHeight = card.getBoundingClientRect().height;
+    if (Math.abs(nextHeight - previousHeight) < 0.5) return;
+    const animation = card.animate(
+      [{ height: `${previousHeight}px` }, { height: `${nextHeight}px` }],
+      { duration: 200, easing: "ease" }
+    );
+    animation.id = "template-builder-resize";
+  };
+}
+
+function getTemplateBuilderFocusableControls() {
+  return Array.from(elNewTemplateModal.querySelectorAll("button, input, select, [tabindex]")).filter((element) => (
+    !element.disabled && element.tabIndex >= 0 && element.getClientRects().length && !element.closest("[inert]")
+  ));
+}
+
 function renderTemplateBuilderStep() {
+  const stepChanged = templateBuilderRenderedStep !== templateBuilderStep;
+  const finishResize = stepChanged ? beginTemplateBuilderResize() : () => {};
+  templateBuilderRenderedStep = templateBuilderStep;
   if (typeof syncNewTemplatePrinterWidthLimit === "function") syncNewTemplatePrinterWidthLimit();
   const draft = readTemplateBuilderDraft();
   syncTemplateBuilderSnLengthControl(draft.dataMatrix.snValue);
   document.querySelectorAll("[data-builder-step]").forEach((element) => {
     element.hidden = Number(element.dataset.builderStep) !== templateBuilderStep;
   });
-  document.querySelectorAll("[data-builder-kind]").forEach((element) => {
-    const isSelected = element.dataset.builderKind === draft.creationKind;
+  const kinds = [...document.querySelectorAll("[data-builder-kind]")];
+  const sources = [...document.querySelectorAll("[data-builder-source]")];
+  const segments = [...($('templateBuilderSteps')?.querySelectorAll('[data-builder-progress-step]') || [])];
+  const model = getTemplateBuilderStepModel(draft, templateBuilderStep, kinds.map(element => element.dataset.builderKind), sources.map(element => element.dataset.builderSource), segments.map(element => Number(element.dataset.builderProgressStep)));
+  kinds.forEach((element, index) => {
+    const isSelected = model.kinds[index].selected;
     element.classList.toggle("is-selected", isSelected);
     element.setAttribute("aria-checked", String(isSelected));
+    element.tabIndex = model.kinds[index].tabIndex;
   });
-  document.querySelectorAll("[data-builder-source]").forEach((element) => {
-    const isSelected = element.dataset.builderSource === draft.dataSourceMode;
+  sources.forEach((element, index) => {
+    const isSelected = model.sources[index].selected;
     element.classList.toggle("is-selected", isSelected);
     element.setAttribute("aria-checked", String(isSelected));
+    element.tabIndex = model.sources[index].tabIndex;
   });
   document.querySelectorAll("[data-builder-i18n]").forEach((element) => {
     element.textContent = builderCopy(BUILDER_I18N_KEYS[element.dataset.builderI18n] || element.dataset.builderI18n);
@@ -912,34 +1043,62 @@ function renderTemplateBuilderStep() {
     const select = option.closest("select");
     if (select && typeof syncCustomSelectControl === "function") syncCustomSelectControl(select);
   });
-  const titles = ["choose", "base", "source", "dm", "fields", "summary"];
-  if ($("templateBuilderSubtitle")) $("templateBuilderSubtitle").textContent = builderCopy(titles[templateBuilderStep]);
-  if ($("templateBuilderProgress")) $("templateBuilderProgress").textContent = templateBuilderStep ? `${templateBuilderStep} / ${draft.creationKind === "empty" ? 1 : 5}` : "";
-  if ($("btnBuilderBack")) $("btnBuilderBack").hidden = templateBuilderStep === 0;
-  const isEmptyReady = draft.creationKind === "empty" && templateBuilderStep === 1;
+  if ($("templateBuilderSubtitle")) $("templateBuilderSubtitle").textContent = builderCopy(model.title);
+  const stepCount = model.stepCount;
+  if ($("templateBuilderProgress")) {
+    $("templateBuilderProgress").hidden = model.hideProgress;
+    $("templateBuilderProgress").textContent = model.showProgressText ? builderCopy("step", { current: templateBuilderStep, total: stepCount }) : "";
+  }
+  const progress = $("templateBuilderSteps");
+  if (progress) {
+    progress.hidden = model.hideProgress;
+    progress.setAttribute("aria-label", builderCopy("progress"));
+    segments.forEach((segment, index) => {
+      const segmentModel = model.progress[index];
+      const step = Number(segment.dataset.builderProgressStep);
+      segment.hidden = segmentModel.hidden;
+      segment.toggleAttribute("data-complete", segmentModel.complete);
+      segment.setAttribute("aria-label", `${builderCopy("step", { current: step, total: stepCount })}: ${builderCopy(segmentModel.title)}`);
+      if (segmentModel.current) segment.setAttribute("aria-current", "step");
+      else segment.removeAttribute("aria-current");
+    });
+  }
+  $("btnCloseNewTemplate")?.setAttribute("aria-label", builderCopy("close"));
+  if ($("btnBuilderBack")) $("btnBuilderBack").hidden = model.hideProgress;
+  const valid = getTemplateBuilderStepValidity();
   if ($("btnBuilderNext")) {
-    $("btnBuilderNext").hidden = isEmptyReady || templateBuilderStep === 5;
-    $("btnBuilderNext").disabled = !getTemplateBuilderStepValidity();
+    $("btnBuilderNext").hidden = model.create;
+    $("btnBuilderNext").disabled = !valid;
     $("btnBuilderNext").textContent = builderCopy("next");
   }
   if ($("btnCreateNewTemplate")) {
-    $("btnCreateNewTemplate").hidden = !(isEmptyReady || templateBuilderStep === 5);
-    $("btnCreateNewTemplate").disabled = !getTemplateBuilderStepValidity();
+    $("btnCreateNewTemplate").hidden = !(model.create);
+    $("btnCreateNewTemplate").disabled = !valid;
     $("btnCreateNewTemplate").textContent = builderCopy("create");
   }
   if ($("btnBuilderBack")) $("btnBuilderBack").textContent = builderCopy("back");
   if ($("btnCancelNewTemplate")) $("btnCancelNewTemplate").textContent = builderCopy("cancel");
   syncTemplateBuilderConditionalControls();
-  if (templateBuilderStep === 5) renderTemplateBuilderSummary();
-  window.setTimeout(() => {
-    const active = document.querySelector(`[data-builder-step="${templateBuilderStep}"]`);
-    active?.querySelector("button:not([disabled]), input:not([disabled]), select:not([disabled])")?.focus();
-  }, 0);
+  // The shared selects render a button; keep its accessible name in sync with
+  // the visible label, including after a language change.
+  elNewTemplateModal?.querySelectorAll("select").forEach((select) => {
+    const label = select.labels?.[0];
+    const labelText = label?.querySelector(":scope > span")?.textContent || label?.textContent;
+    if (labelText) select._customSelectButton?.setAttribute("aria-label", labelText.trim());
+  });
+  finishResize();
+  if (stepChanged) {
+    elNewTemplateModal?.querySelector(".templateWizard__content")?.scrollTo({ top: 0, behavior: "instant" });
+    if (!elNewTemplateModal?.classList.contains("hidden")) {
+      elNewTemplateModal?.querySelector(".templateWizard")?.focus({ preventScroll: true });
+    }
+  }
 }
 
 function resetTemplateBuilder() {
   templateBuilderDraft = createDefaultTemplatePresetDraft();
   templateBuilderStep = 0;
+  templateBuilderRenderedStep = null;
   writeTemplateBuilderBaseControls(templateBuilderDraft.base);
   populateNewTemplateOptions();
   const symbolSelect = $("builderSymbolSize");
@@ -960,62 +1119,153 @@ function resetTemplateBuilder() {
   renderTemplateBuilderStep();
 }
 
+function getTemplateBuilderActionPlan(action, value, step, valid = true) {
+  const updates = [], controls = [];
+  if (action === "next" && !valid) return { render: false, updates, controls };
+  if (action === "kind" || action === "source") updates.push({ path: [action === "kind" ? "creationKind" : "dataSourceMode"], value });
+  if (action === "sn") controls.push({ id: "builderSnValue", value: value === "13" ? "0000000000000" : "000000" });
+  if (action === "counter") updates.push({ path: ["partyCode", "withBoxCounter"], value: value === "true" });
+  if (action === "gtin") updates.push({ path: ["partyCode", "gtinFieldName"], value });
+  if (action === "weight") {
+    updates.push({ path: ["partyCode", "withWeight"], value: value === "true" });
+    if (value === "true") {
+      updates.push({ path: ["dataMatrix", "symbolSize"], value: "24X24" });
+      controls.push({ id: "builderSymbolSize", value: "24X24" });
+    }
+  }
+  return { render: true, updates, controls, ...(action === "next" ? { step: step + 1 } : action === "back" ? { step: Math.max(0, step - 1) } : {}) };
+}
+
+function applyTemplateBuilderAction(action, value) {
+  const plan = getTemplateBuilderActionPlan(action, value, templateBuilderStep, action === "next" ? getTemplateBuilderStepValidity() : true);
+  if (!plan.render) return;
+  for (const update of plan.updates) {
+    const target = update.path.length === 1 ? templateBuilderDraft : templateBuilderDraft[update.path[0]];
+    target[update.path.at(-1)] = update.value;
+  }
+  for (const control of plan.controls) { const element = $(control.id); if (element) element.value = control.value; }
+  if (Object.hasOwn(plan, "step")) templateBuilderStep = plan.step;
+  renderTemplateBuilderStep();
+}
+
 function initTemplatePresetBuilder() {
   const modal = elNewTemplateModal;
   if (!modal || modal.dataset.builderReady === "1") return;
   modal.dataset.builderReady = "1";
+  modal.addEventListener("pointerdown", (event) => {
+    const card = modal.querySelector(".templateWizard");
+    if (!card?.contains(event.target)) return;
+    const control = event.target.closest("button, input, select, textarea, label, a, [tabindex], [contenteditable]");
+    if (!control || control === card) card.focus({ preventScroll: true });
+  });
+  $("btnCloseNewTemplate")?.addEventListener("click", closeNewTemplateModal);
   modal.querySelectorAll("[data-builder-kind]").forEach((button) => button.addEventListener("click", () => {
-    templateBuilderDraft.creationKind = button.dataset.builderKind;
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("kind", button.dataset.builderKind);
   }));
   modal.querySelectorAll("[data-builder-source]").forEach((button) => button.addEventListener("click", () => {
-    templateBuilderDraft.dataSourceMode = button.dataset.builderSource;
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("source", button.dataset.builderSource);
   }));
   modal.querySelectorAll("[data-builder-sn-length]").forEach((button) => button.addEventListener("click", () => {
     const snValue = $("builderSnValue");
     if (!snValue) return;
-    snValue.value = button.dataset.builderSnLength === "13" ? "0000000000000" : "000000";
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("sn", button.dataset.builderSnLength);
   }));
   modal.querySelectorAll("[data-builder-box-counter]").forEach((button) => button.addEventListener("click", () => {
-    templateBuilderDraft.partyCode.withBoxCounter = button.dataset.builderBoxCounter === "true";
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("counter", button.dataset.builderBoxCounter);
   }));
   modal.querySelectorAll("[data-builder-party-gtin]").forEach((button) => button.addEventListener("click", () => {
-    templateBuilderDraft.partyCode.gtinFieldName = button.dataset.builderPartyGtin;
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("gtin", button.dataset.builderPartyGtin);
+  }));
+  modal.querySelectorAll("[data-builder-party-weight]").forEach((button) => button.addEventListener("click", () => {
+    applyTemplateBuilderAction("weight", button.dataset.builderPartyWeight);
   }));
   modal.querySelectorAll("input, select").forEach((control) => control.addEventListener("change", () => {
     if (control === elNewTemplatePrinterModel) synchronizeTemplateBuilderPrinterModel(control.value);
     renderTemplateBuilderStep();
   }));
   $("btnBuilderNext")?.addEventListener("click", () => {
-    if (!getTemplateBuilderStepValidity()) return;
-    templateBuilderStep += 1;
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("next");
   });
   $("btnBuilderBack")?.addEventListener("click", () => {
-    templateBuilderStep = Math.max(0, templateBuilderStep - 1);
-    renderTemplateBuilderStep();
+    applyTemplateBuilderAction("back");
   });
+  modal.addEventListener("keydown", (event) => {
+    if (["Enter", " ", "ArrowDown"].includes(event.key) && event.target.matches(".customSelect__button") && activeCustomSelect?.selectEl?.closest("#newTemplateModal")) {
+      const menu = $("customSelectMenu");
+      (menu?.querySelector('[aria-selected="true"]') || menu?.querySelector(".customSelectOption"))?.focus();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (modal.classList.contains("hidden")) return;
+    const targetModal = event.target.closest(".modal");
+    if (targetModal && targetModal !== modal) return;
+    const select = typeof activeCustomSelect !== "undefined" && activeCustomSelect?.selectEl?.closest("#newTemplateModal")
+      ? activeCustomSelect.selectEl : null;
+    const inMenu = select && event.target.closest("#customSelectMenu");
+    if (select && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCustomSelect();
+      select._customSelectButton?.focus();
+      return;
+    }
+    if (inMenu && ["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Enter" || event.key === " ") {
+        document.activeElement?.click();
+        select._customSelectButton?.focus();
+      } else {
+        const options = Array.from($("customSelectMenu").querySelectorAll(".customSelectOption"));
+        const index = options.indexOf(document.activeElement);
+        const next = getTemplateBuilderNavigationIndex(index, options.length, event.key);
+        options[next]?.focus();
+      }
+      return;
+    }
+    if (event.key === "Tab") {
+      const origin = inMenu ? select._customSelectButton : document.activeElement;
+      if (select) closeCustomSelect();
+      const controls = getTemplateBuilderFocusableControls();
+      const index = controls.indexOf(origin);
+      const next = getTemplateBuilderNavigationIndex(index, controls.length, event.key, event.shiftKey, true);
+      event.preventDefault();
+      controls[next]?.focus();
+    } else if (event.target.matches('[role="radio"]') && ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const options = Array.from(event.target.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]'));
+      const index = options.indexOf(event.target);
+      const next = getTemplateBuilderNavigationIndex(index, options.length, event.key);
+      options[next]?.click();
+      options[next]?.focus();
+    } else if (event.key === "Enter" && event.target.matches("input[data-builder-field]")) {
+      event.preventDefault();
+      event.target.click();
+    }
+  }, true);
   if (typeof onUiLanguageChange === "function") onUiLanguageChange(renderTemplateBuilderStep);
 }
 
 function createTemplateFromBuilderDialog() {
-  const draft = readTemplateBuilderDraft();
-  if (draft.creationKind === "empty") {
-    createNewTemplateFromDialog();
-    return true;
+  if (!elNewTemplateModal || elNewTemplateModal.classList.contains("hidden") || elNewTemplateModal.dataset.creating === "1") return false;
+  elNewTemplateModal.dataset.creating = "1";
+  try {
+    const draft = readTemplateBuilderDraft();
+    if (draft.creationKind === "empty") {
+      createNewTemplateFromDialog();
+      return true;
+    }
+    const result = generateTemplatePreset(draft);
+    if (!result.ok) {
+      renderTemplateBuilderSummary();
+      return false;
+    }
+    const committed = commitGeneratedTemplatePreset(result);
+    if (committed) closeNewTemplateModal();
+    return committed;
+  } finally {
+    delete elNewTemplateModal.dataset.creating;
   }
-  const result = generateTemplatePreset(draft);
-  if (!result.ok) {
-    renderTemplateBuilderSummary();
-    return false;
-  }
-  const committed = commitGeneratedTemplatePreset(result);
-  if (committed) closeNewTemplateModal();
-  return committed;
 }
 
 globalThis.createDefaultTemplatePresetDraft = createDefaultTemplatePresetDraft;

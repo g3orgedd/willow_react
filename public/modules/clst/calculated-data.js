@@ -83,7 +83,7 @@ function canResolveCiffDynamicData(field) {
 }
 
 function resolveCiffDataMatrixSegmentValues(field, now = new Date(), options = {}) {
-  const segments = field?.barcode?.dataMatrix?.segments;
+  const segments = field?.barcode?.dataMatrix?.segments ?? field?.data?.code128Segments;
   if (!Array.isArray(segments)) return null;
   const segmentCache = options._ciffDataMatrixSegmentCache ?? options.calculatedData?.dataMatrixSegmentValues;
   if (segmentCache?.has(field)) return segmentCache.get(field);
@@ -156,7 +156,7 @@ function resolveCiffCalculatedData(field, now = new Date(), options = {}) {
   const data = field.data ?? {};
   const dataType = data.dataType == null ? null : Number(data.dataType);
   try {
-    if (field.fldType === "Barcode" && field.barcode?.dataMatrix) {
+    if (field.fldType === "Barcode" && (field.barcode?.dataMatrix || Array.isArray(data.code128Segments))) {
       const values = resolveCiffDataMatrixSegmentValues(field, now, nestedOptions);
       value = values == null ? getCiffStoredCalculatedData(field) : values.join("");
     } else if ((dataType != null && ![0, 1, 2, 3, 4, 5].includes(dataType)) ||

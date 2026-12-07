@@ -95,6 +95,7 @@ function loadProductionGenerator() {
     'public/modules/clst/tag-data.js',
     'public/modules/clst/calculated-data.js',
     'public/modules/clst/version-info.js',
+    'public/modules/08-image-preview.js',
     'public/modules/20-xml-load.js',
     'public/modules/30-rendering.js',
     'public/modules/40-editor.js',

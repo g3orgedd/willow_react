@@ -1,3 +1,5 @@
+import { ModalCloseButton } from './ModalCloseButton';
+
 export function ConfirmationModal() {
   return (
     <div id="confirmationModal" className="modal hidden" aria-hidden="true">
@@ -10,10 +12,11 @@ export function ConfirmationModal() {
         aria-describedby="confirmationModalMessage"
       >
         <div className="modal__header">
-          <div>
+          <div className="modal__topline">
             <div className="modal__title" id="confirmationModalTitle">Confirm action</div>
-            <div className="modal__subtitle" id="confirmationModalMessage"></div>
+            <ModalCloseButton dismissAction="btnCancelConfirmation" />
           </div>
+          <div className="modal__subtitle" id="confirmationModalMessage"></div>
         </div>
 
         <div className="modal__actions">

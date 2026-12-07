@@ -1,4 +1,234 @@
+// Read-only encoder used by template previews outside the active editor.
+// Only the existing pure ECC200 routines are shared; editor state is untouched.
+globalThis.renderTemplateInspectionDataMatrix = function(value, symbolSize) {
+  try {
+    const tokens = tokenizeDataMatrixValue(String(value ?? ""));
+    const encoded = encodeDataMatrixAscii(tokens);
+    const info = resolveDataMatrixSymbolInfo(symbolSize || "Auto", encoded.length);
+    if (!info || encoded.length > info.dataCodewords) return null;
+    preferDataMatrixC40Suffix(tokens, encoded, info.dataCodewords);
+    return buildDataMatrixRenderMatrix(
+      placeDataMatrixCodewords(finalizeDataMatrixCodewords(encoded, info.dataCodewords, info.errorCodewords), info.dataRows, info.dataCols), info
+    );
+  } catch { return null; }
+};
+
 // ---------- Rendering ----------
+function encodeCode128(value) {
+  const text = String(value ?? '');
+  if (!text || /[^\x00-\x7f]/.test(text)) return null;
+  const digits = new Uint32Array(text.length + 1);
+  const textSet = new Array(text.length + 1);
+  for (let i = text.length - 1; i >= 0; i--) {
+    const n = text.charCodeAt(i);
+    if (n >= 48 && n <= 57) digits[i] = digits[i + 1] + 1;
+    textSet[i] = n < 32 ? 'A' : n >= 96 ? 'B' : textSet[i + 1];
+  }
+  let set = digits[0] >= 4 || (digits[0] === 2 && text.length === 2) ? 'C' : textSet[0] || 'B';
+  const codewords = [set === 'C' ? 105 : set === 'B' ? 104 : 103];
+  for (let i = 0; i < text.length;) {
+    if (set === 'C') {
+      if (digits[i] >= 2) {
+        codewords.push(Number(text.slice(i, i + 2)));
+        i += 2;
+        continue;
+      }
+      set = textSet[i] || 'B';
+      codewords.push(set === 'A' ? 101 : 100);
+    } else if (digits[i] >= 4 && digits[i] % 2 === 0) {
+      codewords.push(99);
+      set = 'C';
+      continue;
+    }
+    const n = text.charCodeAt(i);
+    const required = n < 32 ? 'A' : n >= 96 ? 'B' : set;
+    if (set !== required) {
+      if (textSet[i + 1] !== required) codewords.push(98); // one character SHIFT
+      else {
+        codewords.push(required === 'A' ? 101 : 100);
+        set = required;
+      }
+    }
+    codewords.push(n < 32 ? n + 64 : n - 32);
+    i++;
+  }
+  let checksum = codewords[0];
+  for (let i = 1; i < codewords.length; i++) checksum = (checksum + i * codewords[i]) % 103;
+  codewords.push(checksum, 106);
+  // ISO/IEC 15417 symbol values, in alternating bar/space module widths.
+  const CODE128_PATTERNS = (
+    '212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 ' +
+    '221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 ' +
+    '221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 ' +
+    '212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 ' +
+    '231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 ' +
+    '231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 ' +
+    '314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 ' +
+    '112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 ' +
+    '111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 ' +
+    '214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 ' +
+    '114131 311141 411131 211412 211214 211232 2331112'
+  ).split(' ');
+  const runs = codewords.map(word => CODE128_PATTERNS[word]).join('');
+  return { codewords, runs, modules: (codewords.length - 1) * 11 + 13 };
+}
+
+// Resolution is printer dots per 0.01 mm. Mag is expressed in micrometres.
+function getCode128ModuleInternal(mag, resolution) {
+  const dots = Math.max(1, Math.round(Number(mag ?? 1000) * resolution / 10));
+  return dots / resolution;
+}
+
+function getCode128HorizontalLayout(mag, quietMargin, resolution, code128) {
+  const moduleDots = Math.round(getCode128ModuleInternal(mag, resolution) * resolution);
+  const gauge = Boolean(Number(code128.hGauge));
+  // CLARiSOFT uses the continuous magnification for bearer thickness, before module dot rounding.
+  const boxDots = Number(code128.bearerBox) ? Math.round(Number(mag ?? 1000) * resolution / 4) : 0;
+  const sideDots = boxDots + (Number(quietMargin ?? 1) || gauge ? 10 * moduleDots : 0) + (gauge ? 4 * moduleDots : 0);
+  return { moduleDots, boxDots, sideDots, gauge };
+}
+
+function measureCode128Width(value, mag, quietMargin = 1, resolution = typeof getNativeTextRenderResolution === 'function' ? getNativeTextRenderResolution().xRes : 0.12, code128 = {}) {
+  const symbol = encodeCode128(value);
+  if (!symbol || !(resolution > 0)) return null;
+  const { moduleDots, sideDots } = getCode128HorizontalLayout(mag, quietMargin, resolution, code128);
+  return Math.round((symbol.modules * moduleDots + 2 * sideDots) / resolution);
+}
+
+function getCode128CaptionMetrics(mag, resolution) {
+  // Code 128 uses OCRB at 20 pt times Mag/1000, truncated before GDI conversion.
+  const pitch = Math.max(1, Math.trunc(Number(mag ?? 1000) / 50));
+  const font = Math.max(1, Math.round(pitch * Math.round(resolution * 2540) / 72));
+  // OCRB's Win ascent and descent use 1446 and 337 units per 2048-unit em.
+  const text = Math.max(1, Math.round(font * 1446 / 2048) + Math.round(font * 337 / 2048));
+  const gap = Math.max(1, Math.round(Number(mag ?? 1000) * resolution * 0.033));
+  return { font, text, gap };
+}
+
+function getCode128FieldAxes(orientation, resolution = typeof getNativeTextRenderResolution === 'function' ? getNativeTextRenderResolution() : {}) {
+  const x = Number(resolution.xRes) || 0.12;
+  const y = Number(resolution.yRes) || x;
+  return orientation === 90 || orientation === 270 ? { along: y, across: x } : { along: x, across: y };
+}
+
+function getCode128BarHeightWithCaption(field) {
+  const { across } = getCode128FieldAxes(field.orientation);
+  const { text, gap } = getCode128CaptionMetrics(field.barcode.code128.mag, across);
+  const captionDots = text + gap;
+  const barDots = Math.round(field.geom.h * across) - captionDots;
+  if (barDots < 1) return null;
+
+  const barHeight = field.geom.h - Math.round(captionDots / across);
+  // Rounding the caption to hundredths of a mm can put BcH on the wrong side of a printer dot.
+  return barHeight + Math.sign(barDots - Math.round(barHeight * across));
+}
+
+function measureCode128Field(field, value, barcode = field.barcode) {
+  const code = barcode.code128;
+  const before = field.barcode.code128;
+  const { along, across } = getCode128FieldAxes(field.orientation);
+  let w = Number(code.manualEncoding) ? null : measureCode128Width(value, code.mag, barcode.quietMargin, along, code);
+  if (!Number.isSafeInteger(w) || w <= 0 || w > 0x7fffffff) {
+    // The symbol width is opaque for manual encoding, but the margins and sides can still be edited.
+    const oldLayout = getCode128HorizontalLayout(before.mag, field.barcode.quietMargin, along, before);
+    const nextLayout = getCode128HorizontalLayout(code.mag, barcode.quietMargin, along, code);
+    const delta = Math.round(2 * (nextLayout.sideDots - oldLayout.sideDots) / along);
+    w = Math.max(1, Math.min(0x7fffffff, field.geom.w + delta));
+  }
+  const oldCaption = getCode128CaptionMetrics(before.mag, across);
+  const oldEstimate = Math.round((oldCaption.text + oldCaption.gap) / across);
+  const wasVisible = Boolean(Number(before.hr?.displayed));
+  const oldBars = field.barcode.bcH ?? Math.max(1, field.geom.h - (wasVisible ? oldEstimate : 0));
+  const bars = barcode.bcH ?? oldBars;
+  const caption = getCode128CaptionMetrics(code.mag, across);
+  const savedCaption = wasVisible ? field.geom.h - oldBars : 0;
+  const captionHeight = Number(code.hr?.displayed)
+    ? (code.mag === before.mag && savedCaption > 0 ? savedCaption : Math.round((caption.text + caption.gap) / across)) : 0;
+  return { w, h: Math.min(0x7fffffff, bars + captionHeight) };
+}
+
+// Coordinates are in printer-independent mm. The editor and document previews
+// draw the same path, with the surrounding field's ordinary CIFF rotation.
+function buildCode128Artwork(value, barcode, width, height, resolution = 0.12, crossResolution = resolution) {
+  const settings = barcode.code128;
+  if (Number(settings.manualEncoding)) return null;
+  const symbol = encodeCode128(value);
+  if (!symbol) return null;
+  const { moduleDots, boxDots, sideDots, gauge } = getCode128HorizontalLayout(settings.mag, barcode.quietMargin, resolution, settings);
+  const rasterWidth = symbol.modules * moduleDots + 2 * sideDots;
+  let x = sideDots;
+  const visibleText = Boolean(Number(settings.hr?.displayed));
+  const caption = getCode128CaptionMetrics(settings.mag, crossResolution);
+  const captionEstimate = (caption.text + caption.gap) / crossResolution / 100;
+  const barHeight = Number(barcode.bcH) > 0 ? Number(barcode.bcH) / 100 : Math.max(0.01, height - (visibleText ? captionEstimate : 0));
+  const captionHeight = visibleText ? (height > barHeight ? height - barHeight : captionEstimate) : 0;
+  const position = String(settings.hr?.position ?? '').toLowerCase();
+  const above = position === 'above';
+  const paths = [];
+  for (let i = 0; i < symbol.runs.length; i++) {
+    const run = Number(symbol.runs[i]);
+    if (i % 2 === 0) paths.push(`M${x / moduleDots} 0h${run}v1h-${run}z`);
+    x += run * moduleDots;
+  }
+  const decorations = [];
+  const rasterHeight = Math.round(barHeight * crossResolution * 100);
+  const railDots = Math.min(rasterHeight, Math.round(Number(settings.mag ?? 1000) * crossResolution / 4));
+  const addRect = (x, y, width, height) => { if (width > 0 && height > 0) decorations.push({ x, y, width, height }); };
+  if (Number(settings.bearerBars) || Number(settings.bearerBox)) {
+    addRect(0, 0, rasterWidth, railDots);
+    addRect(0, rasterHeight - railDots, rasterWidth, railDots);
+    addRect(0, 0, boxDots, rasterHeight);
+    addRect(rasterWidth - boxDots, 0, boxDots, rasterHeight);
+  }
+  if (gauge) {
+    const postHeight = Math.round(700 * crossResolution);
+    const postY = Math.trunc((rasterHeight - postHeight) / 2);
+    if (postY >= 1) {
+      const crossY = Math.trunc((rasterHeight - moduleDots) / 2);
+      const left = boxDots + moduleDots;
+      const right = rasterWidth - boxDots - Math.trunc(3.5 * moduleDots);
+      const outerPost = right + Math.trunc(1.5 * moduleDots);
+      addRect(left, postY, moduleDots, postHeight);
+      addRect(left + 2 * moduleDots, postY, moduleDots, postHeight);
+      addRect(left + moduleDots, crossY, moduleDots, moduleDots);
+      addRect(right, postY, moduleDots, postHeight);
+      addRect(outerPost, postY, moduleDots, postHeight);
+      addRect(outerPost - moduleDots, crossY, moduleDots, moduleDots);
+    }
+  }
+  const dotWidth = 1 / (resolution * 100);
+  const dotHeight = 1 / (crossResolution * 100);
+  const captionScale = captionHeight / (caption.text + caption.gap);
+  return { path: paths.join(''), unit: moduleDots * dotWidth, barHeight, barY: above ? captionHeight : 0, width,
+    decorations, dotWidth, dotHeight, captionHeight, captionY: above ? 0 : barHeight,
+    captionInset: above ? 0 : caption.gap * captionScale, captionFontSize: caption.font * captionScale,
+    captionLineHeight: caption.text / caption.font, caption: visibleText ? String(value) : '', face: settings.hr?.face || 'OCRB' };
+}
+
+function makeCode128PreviewNode(field, wPx, hPx, now, value = makePreviewText(field, now)) {
+  const scale = mmToPx(1);
+  const { along, across } = getCode128FieldAxes(field.orientation);
+  const art = buildCode128Artwork(value, field.barcode, wPx / scale, hPx / scale, along, across);
+  const group = new Konva.Group({ name: 'PreviewValue', listening: false });
+  if (!art) {
+    group.add(new Konva.Text({ width: wPx, height: hPx, text: t('code128.previewUnavailable'),
+      fill: '#a22020', fontSize: Math.min(hPx, mmToPx(2)), wrap: 'word', listening: false }));
+    return group;
+  }
+  group.add(new Konva.Path({ data: art.path, y: art.barY * scale, scaleX: art.unit * scale,
+    scaleY: art.barHeight * scale, fill: '#000', strokeWidth: 0, listening: false, perfectDrawEnabled: false }));
+  for (const rect of art.decorations) {
+    group.add(new Konva.Rect({ x: rect.x * art.dotWidth * scale, y: (art.barY + rect.y * art.dotHeight) * scale,
+      width: rect.width * art.dotWidth * scale, height: rect.height * art.dotHeight * scale, fill: '#000', listening: false }));
+  }
+  if (art.captionHeight > 0 && art.caption) {
+    group.add(new Konva.Text({ text: art.caption, x: 0, y: (art.captionY + art.captionInset) * scale, width: wPx,
+      fontSize: art.captionFontSize * scale, lineHeight: art.captionLineHeight, fontFamily: art.face + ', monospace',
+      align: 'center', wrap: 'none', fill: '#000', listening: false }));
+  }
+  return group;
+}
+
 function updateHiddenCanvasToggleButton() {
   const showHidden = !!state.showHiddenOnCanvas;
   const label = showHidden ? t("panel.hideHidden") : t("panel.showHidden");
@@ -543,15 +773,16 @@ function renderPrintableValidationWarning() {
           : "");
   }
 
+  updateStatusWarning();
 }
 
-function updatePrintableValidation(now = new Date()) {
+function updatePrintableValidation(now = new Date(), boundsOptions = { forceFresh: true }) {
   if (state.subImage?.usedSizeDirty) {
     const sourceDiff = getPrintableGeometrySourceDiff(state.fields);
     syncUsedImageSizeFromPrintableFields(now, { forceFresh: true, sourceDiff });
   }
-  validatePrintableFieldsInsideArea(now, { forceFresh: true });
-  validateHardwareFieldsInsideArea(now, { forceFresh: true });
+  validatePrintableFieldsInsideArea(now, boundsOptions);
+  validateHardwareFieldsInsideArea(now, boundsOptions);
   const result = validateTemplateSizeInsideHardware();
   renderPrintableValidationWarning();
   return result;
@@ -571,19 +802,23 @@ function renderAll() {
   renderUI();
 }
 
-function fitHiDPICanvas(canvas) {
+function fitHiDPICanvas(canvas, bounds) {
   if (!canvas) return null;
 
-  const width = Math.max(1, Math.round(canvas.clientWidth));
-  const height = Math.max(1, Math.round(canvas.clientHeight));
   const dpr = window.devicePixelRatio || 1;
-  const pixelWidth = Math.max(1, Math.round(width * dpr));
-  const pixelHeight = Math.max(1, Math.round(height * dpr));
+  const pixelWidth = Math.max(1, Math.ceil((bounds?.width ?? canvas.clientWidth) * dpr));
+  const pixelHeight = Math.max(1, Math.ceil((bounds?.height ?? canvas.clientHeight) * dpr));
+  const width = pixelWidth / dpr;
+  const height = pixelHeight / dpr;
 
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
     canvas.width = pixelWidth;
     canvas.height = pixelHeight;
   }
+  // Keep the bitmap at its backing scale while the surrounding grid animates.
+  // The viewport clips the excess until its next resize, without stretching ticks.
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
 
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -659,8 +894,10 @@ function getRulerTheme() {
 function renderRulers() {
   if (!stage) return;
 
-  const top = fitHiDPICanvas(elRulerTop);
-  const left = fitHiDPICanvas(elRulerLeft);
+  // Inline canvas sizes must follow the host's grid track, not their old bitmap.
+  const hostBounds = elCanvasHost.getBoundingClientRect();
+  const top = fitHiDPICanvas(elRulerTop, { width: hostBounds.width, height: elRulerTop?.clientHeight });
+  const left = fitHiDPICanvas(elRulerLeft, { width: elRulerLeft?.clientWidth, height: hostBounds.height });
   if (!top || !left) return;
 
   const cfg = getRulerConfig();
@@ -816,29 +1053,133 @@ function renderGrid() {
   if (elToggleGrid.checked) {
     const gridMm = GRID_SIZE_OPTIONS.includes(Number(state.gridMm)) ? Number(state.gridMm) : GRID_MM;
     const stepPx = mmToPx(gridMm);
-    const finePx = mmToPx(gridMm / 2);
-
-    for (let x = 0; x <= wPx; x += finePx) gridLayer.add(new Konva.Line({ points:[x,0,x,hPx], stroke:"rgba(0,0,0,0.05)", strokeWidth:1 }));
-    for (let y = 0; y <= hPx; y += finePx) gridLayer.add(new Konva.Line({ points:[0,y,wPx,y], stroke:"rgba(0,0,0,0.05)", strokeWidth:1 }));
-
-    for (let x = 0; x <= wPx; x += stepPx) gridLayer.add(new Konva.Line({ points:[x,0,x,hPx], stroke:"rgba(0,0,0,0.10)", strokeWidth:1 }));
-    for (let y = 0; y <= hPx; y += stepPx) gridLayer.add(new Konva.Line({ points:[0,y,wPx,y], stroke:"rgba(0,0,0,0.10)", strokeWidth:1 }));
+    const dotted = typeof showPrinterDots !== "undefined" && showPrinterDots;
+    gridLayer.add(new Konva.Shape({
+      width: wPx, height: hPx, listening: false,
+      sceneFunc(context) {
+        const ctx = context._context;
+        const line = (x1, y1, x2, y2) => {
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        };
+        ctx.lineWidth = 1;
+        if (dotted) {
+          ctx.strokeStyle = "#888";
+          ctx.setLineDash([2, 3]);
+          for (let x = stepPx; x < wPx; x += stepPx) line(Math.floor(x) + 0.5, 0, Math.floor(x) + 0.5, hPx);
+          for (let y = stepPx; y < hPx; y += stepPx) line(0, Math.floor(y) + 0.5, wPx, Math.floor(y) + 0.5);
+        } else {
+          for (const [step, stroke] of [[stepPx / 2, "rgba(0,0,0,0.05)"], [stepPx, "rgba(0,0,0,0.10)"]]) {
+            ctx.strokeStyle = stroke;
+            // Separate strokes preserve the darker intersections of the translucent lines.
+            for (let x = 0; x <= wPx; x += step) line(x, 0, x, hPx);
+            for (let y = 0; y <= hPx; y += step) line(0, y, wPx, y);
+          }
+        }
+      }
+    }));
   }
 
   gridLayer.draw();
 }
 
-function renderObjects() {
+let renderedObjectDocument = null;
+let pendingObjectRender = null;
+let pendingCanvasFontCatalog = null;
+let settledCanvasFontCatalog = null;
+
+function isCanvasFieldDragInProgress() {
+  return typeof Konva !== "undefined" && !!Konva.isDragging?.() && renderedObjectDocument === state.xmlDoc;
+}
+
+function deferNativeCanvasPaintDuringDrag() {
+  if (!isCanvasFieldDragInProgress()) return false;
+  pendingObjectRender ??= { document: state.xmlDoc, now: new Date() };
+  return true;
+}
+
+function hasPendingNativeCanvasText(fields, now = new Date()) {
+  const textFields = fields.filter(isTextSelectionBoundsField);
+  if (!textFields.length) return false;
+  // Local web connects its native bridge asynchronously. Do not paint the
+  // calibrated browser text while that connection is still being decided.
+  if (!globalThis.glyphFonts?.render && typeof textFontCatalog !== "undefined" &&
+      textFontCatalog.promise && !textFontCatalog.ready && settledCanvasFontCatalog !== textFontCatalog.promise) {
+    if (pendingCanvasFontCatalog !== textFontCatalog.promise) {
+      pendingCanvasFontCatalog = textFontCatalog.promise;
+      const catalog = pendingCanvasFontCatalog;
+      const settled = () => { settledCanvasFontCatalog = catalog; scheduleNativeTextPreviewRefresh(); };
+      catalog.then(settled, settled);
+    }
+    return true;
+  }
+  if (!globalThis.glyphFonts?.render || typeof requestNativeTextPreview !== "function" ||
+      typeof nativeTextPreviewPending === "undefined") return false;
+  let pending = false;
+  textFields.forEach((field) => {
+    trackNativeDynamicTextGeometry(field);
+    const value = makePreviewText(field, now);
+    const entry = requestNativeTextPreview(field, value);
+    if (!entry && nativeTextPreviewPending.has(getNativeTextCacheKey(field, value))) pending = true;
+  });
+  return pending;
+}
+
+function renderObjects(movedFields, { zoomRatio = 1 } = {}) {
+  // Native completions and clock ticks must not replace the nodes currently
+  // owned by an active mouse/touch transform. transformend repaints the model.
+  if (typeof isCanvasTransformInProgress === "function" && isCanvasTransformInProgress()) return;
+  if (pendingObjectRender?.document !== state.xmlDoc) pendingObjectRender = null;
+  // Keep one timestamp through an asynchronous paint, including clocks with
+  // seconds: a slow native response must not chase a perpetually newer value.
+  const now = pendingObjectRender?.now || new Date();
+  if (zoomRatio !== 1 && renderedObjectDocument === state.xmlDoc) {
+    // Zoom changes only the view. Keep the live groups and reproject even the
+    // last completed artwork while a new native text preview is pending.
+    for (const field of state.fields) {
+      if (field._konva?.getLayer() === objLayer) rebuildFieldPreviewNode(field, now, zoomRatio);
+    }
+    objLayer.draw();
+    return true;
+  }
+  const visible = state.xmlDoc ? state.fields.filter(shouldRenderFieldOnCanvas) : [];
+  // Translating objects preserves the artwork and z-order of their neighbours.
+  // Native text is the exception: its ink origin snaps to the printer-dot grid.
+  if (movedFields && !pendingObjectRender && renderedObjectDocument === state.xmlDoc &&
+      visible.length === objLayer.getChildren().length && visible.every(field => field._konva?.getLayer() === objLayer)) {
+    for (const field of movedFields) {
+      if (!field._konva) continue;
+      field._konva.position(getFieldCanvasPosition(field));
+      if (isTextSelectionBoundsField(field)) rebuildFieldPreviewNode(field, now);
+    }
+    updatePrintableValidation(now, { forceFresh: false });
+    syncPrintableAreaErrorsOnCanvas();
+    objLayer.batchDraw();
+    return;
+  }
+  if (hasPendingNativeCanvasText(visible, now)) {
+    pendingObjectRender = { document: state.xmlDoc, now };
+    // Retain the last complete native frame for this document. A new document
+    // starts with an empty object layer, never another document's fields.
+    const retained = renderedObjectDocument === state.xmlDoc
+      ? new Set(visible.map((field) => field._konva).filter(Boolean)) : new Set();
+    objLayer.getChildren().slice().forEach((node) => { if (!retained.has(node)) node.destroy(); });
+    objLayer.draw();
+    return;
+  }
+  pendingObjectRender = null;
   objLayer.destroyChildren();
   state.fields.forEach((field) => {
     field._konva = null;
   });
   updatePrintableValidation();
+  renderedObjectDocument = state.xmlDoc;
   if (!state.xmlDoc) { objLayer.draw(); return; }
 
-  const visible = state.fields.filter(shouldRenderFieldOnCanvas);
   visible.forEach(f => {
-    const g = makeFieldGroup(f, { selectionOnly: isSelectionOnlyHiddenField(f) });
+    const g = makeFieldGroup(f, { selectionOnly: isSelectionOnlyHiddenField(f), now });
     f._konva = g;
     objLayer.add(g);
   });
@@ -875,6 +1216,29 @@ function getUnionClientRect(nodes) {
   const maxX = Math.max(...boxes.map((box) => box.x + box.width));
   const maxY = Math.max(...boxes.map((box) => box.y + box.height));
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function getMultiSelectionGeometryInternal(fields) {
+  const members = fields.map((field) => {
+    const node = field._konva;
+    // Include selected fields that are currently hidden or awaiting a render.
+    if (!node?.getLayer?.()) return field;
+    const { x, y, width, height } = node.getClientRect({
+      relativeTo: objLayer, skipStroke: true, skipShadow: true
+    });
+    if (![x, y, width, height].every(Number.isFinite)) return field;
+    return {
+      orientation: 0,
+      geom: {
+        x: pxToMm(x) * INTERNAL_PER_MM,
+        y: pxToMm(y) * INTERNAL_PER_MM,
+        w: pxToMm(width) * INTERNAL_PER_MM,
+        h: pxToMm(height) * INTERNAL_PER_MM
+      }
+    };
+  });
+  const { x, y, w, h } = getFieldsVisualBoundsInternal(members);
+  return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
 }
 
 function getMultiDragTargetBoxes(excludedNames) {
@@ -916,16 +1280,11 @@ function resolveMultiDragDelta(rawDx, rawDy, dragState) {
     clearAlignmentGuides();
   }
 
-  const selectedFields = [...dragState.names]
-    .map((name) => state.fieldByName.get(name))
-    .filter(Boolean);
-  const constrained = constrainFieldsMovementDeltaInternal(
-    selectedFields,
-    mmToInternal(pxToMm(dx)),
-    mmToInternal(pxToMm(dy))
-  );
-  dx = mmToPx(internalToMm(constrained.x));
-  dy = mmToPx(internalToMm(constrained.y));
+  const { minDelta, maxDelta } = dragState;
+  const x = Math.max(minDelta.x, Math.min(maxDelta.x, mmToInternal(pxToMm(dx))));
+  const y = Math.max(minDelta.y, Math.min(maxDelta.y, mmToInternal(pxToMm(dy))));
+  dx = mmToPx(internalToMm(x));
+  dy = mmToPx(internalToMm(y));
 
   return { dx, dy };
 }
@@ -960,6 +1319,10 @@ function beginMultiFieldDrag(activeName = null) {
     names: new Set(fields.map((selectedField) => selectedField.name)),
     pointer,
     bounds,
+    // The model and its measured ink stay at the start position until drop.
+    // Clamp both ends once using the same movement rules as the final commit.
+    minDelta: constrainFieldsMovementDeltaInternal(fields, Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER),
+    maxDelta: constrainFieldsMovementDeltaInternal(fields, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
     positions,
     internalPositions,
     delta: { dx: 0, dy: 0 }
@@ -987,6 +1350,7 @@ function applyMultiFieldDragMove() {
   });
 
   transformer?.forceUpdate?.();
+  updateMultiSelectionGeometryPreview(getSelectedFields());
   objLayer.batchDraw();
   uiLayer.batchDraw();
   return true;
@@ -1011,7 +1375,7 @@ function finishMultiFieldDrag() {
   if (dxInternal === 0 && dyInternal === 0) {
     multiFieldDragState = null;
     multiFieldDragStartPointer = null;
-    renderAfterFieldPositionChange();
+    renderAfterFieldPositionChange(selectedFields);
     return false;
   }
 
@@ -1031,7 +1395,7 @@ function finishMultiFieldDrag() {
   multiFieldDragState = null;
   multiFieldDragStartPointer = null;
 
-  renderAfterFieldPositionChange();
+  renderAfterFieldPositionChange(selectedFields);
   appLogger.action("MULTIPLE_FIELDS_MOVED", "Пользователь переместил группу выбранных полей.", {
     fieldNames: [...dragState.names],
     before,
@@ -1058,11 +1422,10 @@ function setFieldPositionInternal(field, xInternal, yInternal, options = {}) {
   return true;
 }
 
-function renderAfterFieldPositionChange() {
-  renderObjects();
+function renderAfterFieldPositionChange(fields) {
+  renderObjects(fields);
   renderUI();
-  renderFieldLists();
-  renderSelectionPanels();
+  renderSelectionPanels({ positionOnly: true });
   renderTemplateSizePanel();
 }
 
@@ -1083,7 +1446,7 @@ function moveSelectedFieldsByMm(dxMm, dyMm, options = {}) {
     setFieldPositionInternal(field, field.geom.x + dxInternal, field.geom.y + dyInternal, { constrainPrintable: false });
   });
 
-  renderAfterFieldPositionChange();
+  renderAfterFieldPositionChange(fields);
   return true;
 }
 
@@ -1151,53 +1514,96 @@ function constrainFieldGroupPositionToPrintableArea(field, group) {
   return true;
 }
 
-function installCanvasTextFieldValueEditing(group, field) {
-  if (!group || field?.fldType !== "FixedText") return false;
+function installCanvasFieldDoubleClick(group, field) {
+  const type = field?.fldType;
+  const isDataMatrix = type === "Barcode" && !!field.barcode?.dataMatrix;
+  const isCode128 = type === "Barcode" && !!field.barcode?.code128;
+  const isQr = type === "Barcode" && !!field.barcode?.qr;
+  const linkedCode128 = isCode128 && (Number(field.data?.dataType) === 5 || !!field.data?.srcField);
+  const advancedEditor = isDataMatrix ? "datamatrix" : type === "OffsetDateText" ? "offsets"
+    : linkedCode128 && canEditCode128Data(field) ? "code128" : null;
+  if (!group || (!advancedEditor && !isCode128 && !isQr && type !== "FixedText" && type !== "ComplexText")) return false;
 
-  group.on("dblclick", (event) => {
+  group.on(isQr ? "dblclick dbltap" : "dblclick", (event) => {
     const button = event.evt?.button;
     if (isMobilePanMode || (button != null && button !== 0)) return;
 
     event.cancelBubble = true;
     event.evt?.preventDefault?.();
-    startCanvasTextFieldValueEditing(field);
+    const fixedDataMatrix = isDataMatrix && getFixedDataMatrixSegment(field);
+    if (advancedEditor && !fixedDataMatrix) {
+      setSelectedNames([field.name], field.name);
+      openAdvancedEditorModal(advancedEditor, field.name);
+    } else if (isCode128 || isQr || fixedDataMatrix) {
+      activateInspectorTab("object");
+      if ((isQr || fixedDataMatrix) && $("mobilePanelMenu")?.inert) $("mobilePanelMenuToggle")?.click();
+      if (elInspectorPanel?.dataset.collapsed === "true") setInspectorCollapsed(false);
+      selectField(field.name, { additive: false, toggle: false });
+      focusInspectorBarcodeValue(isQr ? "[data-qr-control='value']"
+        : fixedDataMatrix ? "[data-datamatrix-value]" : "[data-code128-value]");
+    } else if (type === "ComplexText") {
+      openTextBlockModal(field);
+    } else {
+      startCanvasTextFieldValueEditing(field);
+    }
   });
   return true;
 }
 
+function focusInspectorBarcodeValue(selector) {
+  const control = elPropsPanel.querySelector(selector);
+  const section = control?.closest(".inspectorSection");
+  if (section) setInspectorSectionExpanded(section, true);
+  (control?._customSelectButton || control)?.focus({ preventScroll: true });
+  control?.select?.();
+}
+
+function getFieldCanvasPosition(field) {
+  const { x, y } = field.geom;
+  if (isGraphicField(field)) {
+    const resolution = getNativeTextRenderResolution();
+    return { x: mmToPx(getNativeTextPositionDot(x, resolution.xRes * 10000) / resolution.xRes / 100),
+      y: mmToPx(getNativeTextPositionDot(y, resolution.yRes * 10000) / resolution.yRes / 100) };
+  }
+  return { x: mmToPx(internalToMm(x)), y: mmToPx(internalToMm(y)) };
+}
+
 function makeFieldGroup(field, options = {}) {
-  const { x, y, w, h } = field.geom;
-  const xPx = mmToPx(internalToMm(x));
-  const yPx = mmToPx(internalToMm(y));
+  const { w, h } = field.geom;
   const wPx = mmToPx(internalToMm(w));
   const hPx = mmToPx(internalToMm(h));
 
   const isDM = field.fldType === "Barcode" && field.barcode?.dataMatrix;
+  const isQR = field.fldType === "Barcode" && field.barcode?.qr;
   const isHidden = !field.printed;
   const selectionOnly = !!options.selectionOnly;
   const useHiddenTextBacking = isHidden && isTextSelectionBoundsField(field);
   const useTextInteractionBounds = isTextSelectionBoundsField(field);
 
-  const group = new Konva.Group({ x: xPx, y: yPx, draggable: !isMobilePanMode, name: field.name });
+  const group = new Konva.Group({ ...getFieldCanvasPosition(field), draggable: !isMobilePanMode, name: field.name });
   const content = new Konva.Group({ name: "PreviewContent" });
 
   const rect = new Konva.Rect({
     width: wPx,
     height: hPx,
-    fill: isDM ? "rgba(255,255,255,0.98)" : (isHidden ? "rgba(106,168,255,0.10)" : "rgba(0,0,0,0.001)"),
-    stroke: isHidden ? "rgba(106,168,255,0.5)" : (isDM ? "rgba(0,0,0,0.08)" : "rgba(0,0,0,0)"),
-    strokeWidth: isHidden ? 1 : (isDM ? 1 : 0),
+    fill: isDM || isQR ? "transparent" : (isHidden ? "rgba(106,168,255,0.10)" : "rgba(0,0,0,0.001)"),
+    stroke: isHidden ? "rgba(106,168,255,0.5)" : "transparent",
+    // Keep the DataMatrix hit bounds while leaving the quiet zone blank.
+    strokeWidth: isHidden || isDM ? 1 : 0,
     visible: !selectionOnly && !useHiddenTextBacking,
     listening: !selectionOnly && !useHiddenTextBacking && !useTextInteractionBounds
   });
 
   content.add(rect);
-  const previewNode = makePreviewNode(field, wPx, hPx);
+  const previewNode = makePreviewNode(field, wPx, hPx, options.now);
   if (selectionOnly) previewNode.visible?.(false);
   if (!selectionOnly && useHiddenTextBacking) {
     addHiddenTextBacking(content, previewNode, previewNode._ciffPreviewTextStyle);
   }
   content.add(previewNode);
+  if (typeof paintTestDataFieldPreview === "function") {
+    paintTestDataFieldPreview(field, content, previewNode, wPx, hPx, options.now);
+  }
   let textSelectionBounds = null;
   if (isTextSelectionBoundsField(field)) {
     textSelectionBounds = addTextPreviewSelectionBounds(
@@ -1222,8 +1628,10 @@ function makeFieldGroup(field, options = {}) {
     renderUI();
   };
 
-  group.on("click tap", selectFieldFromCanvasEvent);
-  installCanvasTextFieldValueEditing(group, field);
+  group.on("click tap", (event) => {
+    if ((event.evt?.button ?? 0) === 0) selectFieldFromCanvasEvent(event);
+  });
+  installCanvasFieldDoubleClick(group, field);
 
   group.on("contextmenu", (event) => {
     if (selectionOnly || isMobilePanMode) return;
@@ -1249,6 +1657,11 @@ function makeFieldGroup(field, options = {}) {
     beginMultiFieldDrag(field.name);
   });
 
+  const getDropPosition = () => {
+    const { x, y } = pxGeomToInternal(group.x(), group.y(), rect.width(), rect.height());
+    return constrainFieldPositionInternal(field, x, y);
+  };
+
   group.on("dragmove", () => {
     if (multiFieldDragState?.names.has(field.name)) {
       applyMultiFieldDragMove();
@@ -1261,6 +1674,7 @@ function makeFieldGroup(field, options = {}) {
     }
     snapGroupToElementAlignment(group);
     constrainFieldGroupPositionToPrintableArea(field, group);
+    updateInspectorGeometryPreview(field, getDropPosition());
   });
 
   group.on("dragend", () => {
@@ -1271,16 +1685,15 @@ function makeFieldGroup(field, options = {}) {
 
     clearAlignmentGuides();
     const previousPosition = { x: field.geom.x, y: field.geom.y };
-    const geomNew = pxGeomToInternal(group.x(), group.y(), rect.width(), rect.height());
-    const nextPosition = constrainFieldPositionInternal(field, geomNew.x, geomNew.y);
+    const nextPosition = getDropPosition();
     if (nextPosition.x === previousPosition.x && nextPosition.y === previousPosition.y) {
-      renderAfterFieldPositionChange();
+      renderAfterFieldPositionChange([field]);
       return;
     }
 
     pushHistory();
     setFieldPositionInternal(field, nextPosition.x, nextPosition.y, { constrainPrintable: false });
-    renderAfterFieldPositionChange();
+    renderAfterFieldPositionChange([field]);
     appLogger.action("FIELD_MOVED", "Пользователь переместил поле на шаблоне.", {
       fieldName: field.name,
       fieldType: field.fldType,
@@ -1323,7 +1736,11 @@ function measurePreviewTextBounds(text, options) {
     listening: false,
     perfectDrawEnabled: false
   });
-  return probe.getClientRect({ skipShadow: true, skipStroke: true });
+  try {
+    return probe.getClientRect({ skipShadow: true, skipStroke: true });
+  } finally {
+    probe.destroy();
+  }
 }
 
 function clarisoftFontSizeToCanvasPx(pitch) {
@@ -1451,7 +1868,7 @@ function alignTextPreviewNode(node, textStyle, wPx, hPx) {
 }
 
 function isTextSelectionBoundsField(field) {
-  return !!field && !(field.fldType === "Barcode" && field.barcode?.dataMatrix);
+  return !!field && !isGraphicField(field) && !(field.fldType === "Barcode" && (field.barcode?.dataMatrix || field.barcode?.code128 || field.barcode?.qr));
 }
 
 function getTextPreviewSelectionRect(node, textStyle) {
@@ -1590,16 +2007,46 @@ function installTextSelectionClientRect(group, field) {
   };
 }
 
+const canvasPreviewRefreshKeys = new WeakMap();
+
+function getCanvasPreviewRefreshKey(field, now = new Date()) {
+  const geometry = [field.geom?.w, field.geom?.h, field.orientation, field.printed,
+    typeof getPixelsPerMm === "function" ? getPixelsPerMm() : null];
+  if (field.fldType !== "Barcode") geometry.push(field.geom?.x, field.geom?.y);
+  if (isGraphicField(field)) return JSON.stringify([geometry, field.graphic, getGraphicSource(field)]);
+  if (field.barcode?.code128 || field.barcode?.qr) return JSON.stringify([geometry, field.barcode, makePreviewText(field, now)]);
+  if (field.fldType === "Barcode" && field.barcode?.dataMatrix) {
+    const dm = field.barcode.dataMatrix;
+    let tokens;
+    try { tokens = getDataMatrixValueTokens(field, now); }
+    catch (error) { tokens = { error: String(error?.message || error) }; }
+    return JSON.stringify([geometry, dm.symbolSize, dm.moduleSize, field.barcode.quietMargin,
+      tokens]);
+  }
+  const value = makePreviewText(field, now);
+  return JSON.stringify([geometry, value, field.text, field.data?.defaultValue,
+    field.data?.dateLocale, field.data?.offsetRef,
+    typeof getNativeTextCacheKey === "function" ? getNativeTextCacheKey(field, value) : null]);
+}
+
 function makePreviewNode(field, wPx, hPx, now = new Date()) {
+  canvasPreviewRefreshKeys.set(field, getCanvasPreviewRefreshKey(field, now));
+  if (isGraphicField(field)) return makeGraphicPreviewNode(field, wPx, hPx);
+  if (field.barcode?.code128) return makeCode128PreviewNode(field, wPx, hPx, now);
+  if (field.barcode?.qr) return makeQrPreviewNode(field, wPx, hPx, now);
   const isDM = field.fldType === "Barcode" && field.barcode?.dataMatrix;
   if (isDM) return makeDataMatrixPreviewNode(field, wPx, hPx, now);
 
   trackNativeDynamicTextGeometry(field);
-  const previewText = makePreviewText(field, now);
+  return makeCanvasTextPreviewNode(field, wPx, hPx, makePreviewText(field, now));
+}
+
+function makeCanvasTextPreviewNode(field, wPx, hPx, previewText) {
   if (typeof makeNativeTextPreviewNode === 'function') {
     const nativeNode = makeNativeTextPreviewNode(field, previewText, wPx, hPx);
     if (nativeNode) return nativeNode;
   }
+  if (field.fldType === 'ComplexText') return makeBrowserTextBlockPreviewNode(field, wPx, hPx, previewText);
   const textStyle = getPreviewTextStyle(field, wPx, hPx, previewText);
   const node = new Konva.Text({
     name: "PreviewValue",
@@ -1635,8 +2082,64 @@ function makePreviewNode(field, wPx, hPx, now = new Date()) {
   return node;
 }
 
-function makeDataMatrixPreviewNode(field, wPx, hPx, now = new Date()) {
-  const preview = buildDataMatrixPreview(field, now);
+// A portable fallback for environments without the Windows font service.
+// Desktop uses the verified native block layout and its vector outlines.
+function makeBrowserTextBlockPreviewNode(field, wPx, hPx, previewText) {
+  const block = getTextBlockRenderSettings(field);
+  const resolution = getNativeTextRenderResolution();
+  const maxHeight = Math.max(1, Math.round(getEffectiveTextPitch(field, 10) * resolution.yRes * 10000 / 283 / (Number(field.text?.pitchResolution) || 1)));
+  const minHeight = Math.min(maxHeight, Math.max(1, Math.round(block.minFontSize * resolution.yRes * 10000 / 283)));
+  const pixelScale = mmToPx(1) / (resolution.yRes * 100);
+  const node = new Konva.Text({
+    name: 'PreviewValue', x: 0, y: 0, width: wPx, text: String(previewText).replace(/\r\n?/g, '\n'),
+    fontSize: maxHeight * pixelScale, fontFamily: getTextCanvasFontFamily(field),
+    fontStyle: getTextCanvasFontStyle(field), lineHeight: 1.15, padding: 0,
+    align: ['left', 'center', 'right', 'justify'][block.justification] || 'left',
+    wrap: 'word', fill: '#000', listening: false, perfectDrawEnabled: false,
+  });
+  for (let size = maxHeight; size > minHeight && node.height() > hPx; size--) node.fontSize((size - 1) * pixelScale);
+  node.height(hPx);
+  node._ciffPreviewTextStyle = { measuredTextBounds: { x: 0, y: 0, width: wPx, height: hPx } };
+  node.getSelfRect = () => ({ x: 0, y: 0, width: wPx, height: hPx });
+  return node;
+}
+
+function measureQrExtent(totalModules, moduleSize, resolution) {
+  const dots = Math.max(1, Math.round(moduleSize * resolution));
+  return Math.round(totalModules * dots / resolution);
+}
+
+// Resize truncates the native float conversion to CIFF hundredths. The module
+// dropdown rounds the same dot width for display (e.g. 2 dots = 0.17 mm).
+function getQrResizedModule(dots, resolution) {
+  return Math.trunc(Math.fround(dots / Math.fround(resolution)));
+}
+
+function getQrModuleMenuValue(module, resolution) {
+  const dots = Math.max(1, Math.round(module * resolution));
+  return module === getQrResizedModule(dots, resolution) ? Math.round(dots / resolution) : module;
+}
+
+function getQrFieldSizeInternal(barcode, symbolSide, resolution = typeof getNativeTextRenderResolution === 'function' ? getNativeTextRenderResolution().xRes : 0.12) {
+  const side = symbolSide ?? (17 + 4 * Number(barcode.qr.version));
+  return measureQrExtent(side + (Number(barcode.quietMargin ?? 1) ? 8 : 0), Number(barcode.qr.moduleSize ?? 25), resolution);
+}
+
+function makeQrPreviewNode(field, wPx, hPx, now, value = makePreviewText(field, now)) {
+  const artwork = buildQrArtwork(value, field.barcode);
+  if (!artwork) return new Konva.Text({ name: 'PreviewValue', width: wPx, height: hPx,
+    text: t('qr.invalid'), fill: '#9e211c', listening: false, ellipsis: true });
+  const node = new Konva.Path({ name: 'PreviewValue', data: artwork.path,
+    scaleX: wPx / artwork.total, scaleY: hPx / artwork.total,
+    fill: '#000', listening: false, perfectDrawEnabled: false });
+  // The three finder patterns touch all four sides of the symbol. Measuring
+  // every path command again when Transformer follows a drag gives the same box.
+  node.getSelfRect = () => ({ x: artwork.quiet, y: artwork.quiet, width: artwork.size, height: artwork.size });
+  return node;
+}
+
+function makeDataMatrixPreviewNode(field, wPx, hPx, now = new Date(), tokens) {
+  const preview = buildDataMatrixPreview(field, now, tokens);
   if (!preview.ok) return makeDataMatrixFallbackNode(field, wPx, hPx, preview.message);
 
   const matrix = preview.matrix;
@@ -1656,29 +2159,32 @@ function makeDataMatrixPreviewNode(field, wPx, hPx, now = new Date()) {
   const offsetY = (hPx - (moduleSize * paddedRows)) / 2 + (quietModules * moduleSize);
   const snapToPixels = moduleSize >= 1;
 
-  const group = new Konva.Group({ name: "PreviewValue", listening: false });
-  for (let row = 0; row < rows; row++) {
-    const top = snapToPixels ? Math.round(offsetY + (row * moduleSize)) : (offsetY + (row * moduleSize));
-    const bottom = snapToPixels ? Math.round(offsetY + ((row + 1) * moduleSize)) : (offsetY + ((row + 1) * moduleSize));
-    const height = Math.max(moduleSize, bottom - top);
-    for (let col = 0; col < cols; col++) {
-      if (!matrix[row][col]) continue;
-      const left = snapToPixels ? Math.round(offsetX + (col * moduleSize)) : (offsetX + (col * moduleSize));
-      const right = snapToPixels ? Math.round(offsetX + ((col + 1) * moduleSize)) : (offsetX + ((col + 1) * moduleSize));
-      group.add(new Konva.Rect({
-        x: left,
-        y: top,
-        width: Math.max(moduleSize, right - left),
-        height,
-        fill: "#111",
-        strokeWidth: 0,
-        listening: false,
-        perfectDrawEnabled: false
-      }));
+  const edges = (offset, count) => Array.from({ length: count + 1 }, (_, index) => {
+    const value = offset + index * moduleSize;
+    return snapToPixels ? Math.round(value) : value;
+  });
+  const xs = edges(offsetX, cols), ys = edges(offsetY, rows);
+  const node = new Konva.Shape({
+    name: "PreviewValue", listening: false, perfectDrawEnabled: false,
+    sceneFunc(context) {
+      const ctx = context._context;
+      ctx.fillStyle = "#111";
+      for (let row = 0; row < rows; row++) {
+        const height = Math.max(moduleSize, ys[row + 1] - ys[row]);
+        for (let col = 0; col < cols; col++) {
+          if (matrix[row][col]) ctx.fillRect(xs[col], ys[row], Math.max(moduleSize, xs[col + 1] - xs[col]), height);
+        }
+      }
     }
-  }
-
-  return group;
+  });
+  // The ECC200 finder pattern reaches all four ink extents. Keep those bounds
+  // for alignment and placement, including the last pixel-rounded module.
+  node.getSelfRect = () => ({
+    x: xs[0], y: ys[0],
+    width: Math.max(xs[cols], xs[cols - 1] + moduleSize) - xs[0],
+    height: Math.max(ys[rows], ys[rows - 1] + moduleSize) - ys[0]
+  });
+  return node;
 }
 
 function makeDataMatrixFallbackNode(field, wPx, hPx, message) {
@@ -1912,12 +2418,12 @@ function resolveDataMatrixSymbolInfo(symbolSize, dataCodewordCount) {
   return DATA_MATRIX_SYMBOLS_BY_NAME.get(normalized) || null;
 }
 
-function buildDataMatrixPreview(field, now = new Date()) {
+function buildDataMatrixPreview(field, now = new Date(), tokens) {
   const dm = field.barcode?.dataMatrix;
   if (!dm) return { ok: false, message: "No DataMatrix" };
 
   try {
-    const tokens = getDataMatrixValueTokens(field, now);
+    tokens ??= getDataMatrixValueTokens(field, now);
     const dataCodewords = encodeDataMatrixAscii(tokens);
     const symbolInfo = resolveDataMatrixSymbolInfo(dm.symbolSize, dataCodewords.length);
 
@@ -1928,6 +2434,7 @@ function buildDataMatrixPreview(field, now = new Date()) {
       return { ok: false, message: `Data too long for ${symbolInfo.name}` };
     }
 
+    preferDataMatrixC40Suffix(tokens, dataCodewords, symbolInfo.dataCodewords);
     const codewords = finalizeDataMatrixCodewords(dataCodewords, symbolInfo.dataCodewords, symbolInfo.errorCodewords);
     const placement = placeDataMatrixCodewords(codewords, symbolInfo.dataRows, symbolInfo.dataCols);
     return {
@@ -1940,9 +2447,9 @@ function buildDataMatrixPreview(field, now = new Date()) {
   }
 }
 
-function getDataMatrixValueTokens(field, now = new Date()) {
+function getDataMatrixValueTokens(field, now = new Date(), calculatedData) {
   const values = typeof resolveCiffDataMatrixSegmentValues === "function"
-    ? resolveCiffDataMatrixSegmentValues(field, now, { fieldByName: state.fieldByName })
+    ? resolveCiffDataMatrixSegmentValues(field, now, { fieldByName: state.fieldByName, calculatedData })
     : getDataMatrixRuntimeSegmentValues(field, now, {
         fieldByName: state.fieldByName,
         resolveFieldValue: (sourceField) => getFieldDisplayValue(sourceField, now)
@@ -2012,6 +2519,36 @@ function encodeDataMatrixAscii(tokens) {
   }
 
   return codewords;
+}
+
+// Native GS1 previews use C40 for these equal-length suffixes. The completed
+// triples consume the same space as ASCII and leave the same padding positions.
+function preferDataMatrixC40Suffix(tokens, ascii, capacity) {
+  if (tokens[0]?.type !== "fnc1" || ascii.length >= capacity) return;
+  let start = 1;
+  while (isDataMatrixDigitToken(tokens[start]) && isDataMatrixDigitToken(tokens[start + 1])) start += 2;
+  const pairs = (start - 1) / 2;
+  const tail = tokens.slice(start);
+  if (!pairs || tail.length < 6 || !tail.slice(0, 6).every(t =>
+    t.type === "byte" && (isDataMatrixDigitToken(t) || (t.value >= 65 && t.value <= 90)))) return;
+  const values = [];
+  for (const t of tail) {
+    if (t.type !== "byte") return;
+    if (t.value >= 65 && t.value <= 90) values.push(t.value - 65 + 14);
+    else if (isDataMatrixDigitToken(t)) values.push(t.value - 48 + 4);
+    else if (t.value >= 97 && t.value <= 122) values.push(2, t.value - 96);
+    else if (t.value === 29) values.push(0, 29);
+    else return;
+  }
+  const prefix = 1 + pairs;
+  if (values.length % 3 || prefix + 2 + values.length / 3 * 2 !== ascii.length) return;
+  ascii.length = prefix;
+  ascii.push(230);
+  for (let i = 0; i < values.length; i += 3) {
+    const word = 1600 * values[i] + 40 * values[i + 1] + values[i + 2] + 1;
+    ascii.push(word >> 8, word & 255);
+  }
+  ascii.push(254);
 }
 
 function randomizeDataMatrix253State(codeword, position) {
@@ -2235,28 +2772,49 @@ function buildDataMatrixRenderMatrix(placement, symbolInfo) {
   return matrix;
 }
 
-function rebuildFieldPreviewNode(field, now = new Date()) {
+function rebuildFieldPreviewNode(field, now = new Date(), zoomRatio = 1) {
   if (!field?._konva) return false;
-  if (!shouldRenderFieldOnCanvas(field)) return false;
+  const zooming = zoomRatio !== 1;
+  if (!zooming) {
+    if (!shouldRenderFieldOnCanvas(field) || pendingObjectRender?.document === state.xmlDoc ||
+        (typeof isCanvasTransformInProgress === "function" && isCanvasTransformInProgress())) return false;
+    if (hasPendingNativeCanvasText([field], now)) {
+      pendingObjectRender = { document: state.xmlDoc, now };
+      return false;
+    }
+  }
 
-  const content = field._konva.findOne(".PreviewContent");
-  const rect = field._konva.findOne("Rect");
+  const group = field._konva;
+  const content = group.findOne(".PreviewContent");
+  const rect = group.findOne("Rect");
   if (!content || !rect) return false;
-  const selectionOnly = isSelectionOnlyHiddenField(field);
+  const selectionOnly = zooming ? !field.printed && !state.showHiddenOnCanvas : isSelectionOnlyHiddenField(field);
   const useHiddenTextBacking = !field.printed && isTextSelectionBoundsField(field);
 
   const currentPreview = content.findOne(".PreviewValue");
+  const paintedNativeText = zooming ? currentPreview?._ciffNativeTextEntry : null;
+  if (zooming) {
+    group.position({ x: group.x() * zoomRatio, y: group.y() * zoomRatio });
+    rect.size({ width: rect.width() * zoomRatio, height: rect.height() * zoomRatio });
+    applyFieldOrientation(content, rect.width(), rect.height(), field.orientation);
+  }
   if (currentPreview) currentPreview.destroy();
+  content.findOne(".TestDataPreview")?.destroy();
   clearPreviewSelectionBounds(content);
   clearHiddenTextBacking(content);
   clearPrintableAreaError(content);
 
-  const previewNode = makePreviewNode(field, rect.width(), rect.height(), now);
+  const previewNode = paintedNativeText
+    ? createNativeTextPreviewNode(field, paintedNativeText, rect.width(), rect.height())
+    : makePreviewNode(field, rect.width(), rect.height(), now);
   if (selectionOnly) previewNode.visible?.(false);
   if (!selectionOnly && useHiddenTextBacking) {
     addHiddenTextBacking(content, previewNode, previewNode._ciffPreviewTextStyle);
   }
   content.add(previewNode);
+  if (typeof paintTestDataFieldPreview === "function") {
+    paintTestDataFieldPreview(field, content, previewNode, rect.width(), rect.height(), now);
+  }
   let textSelectionBounds = null;
   if (isTextSelectionBoundsField(field)) {
     textSelectionBounds = addTextPreviewSelectionBounds(
@@ -2274,6 +2832,7 @@ function rebuildFieldPreviewNode(field, now = new Date()) {
 function refreshSelectionBoundsForField(field) {
   if (!field || !isFieldSelected(field.name)) return;
   transformer?.forceUpdate?.();
+  updateMultiSelectionGeometryPreview(getSelectedFields());
   uiLayer?.batchDraw();
 }
 
@@ -2285,7 +2844,19 @@ function refreshFieldCanvasPreview(field, now = new Date()) {
   objLayer.batchDraw();
 }
 
+function shouldRetryNativeCanvasPreview(field, now) {
+  if (isGraphicField(field) || field.fldType === "Barcode" || !globalThis.glyphFonts?.render ||
+      typeof getNativeTextCacheKey !== "function" ||
+      typeof nativeTextPreviewPending === "undefined" ||
+      typeof nativeTextPreviewFailures === "undefined") return false;
+  const preview = field._konva?.findOne?.(".PreviewValue");
+  if (preview?._ciffPreviewTextStyle?.native) return false;
+  const key = getNativeTextCacheKey(field, makePreviewText(field, now));
+  return !nativeTextPreviewPending.has(key) && !(nativeTextPreviewFailures.get(key) > Date.now());
+}
+
 function refreshCanvasPreviews(now = new Date()) {
+  if (isCanvasFieldDragInProgress()) return;
   let changed = false;
   const visibleFields = state.fields.filter((field) => field._konva && shouldRenderFieldOnCanvas(field));
 
@@ -2293,9 +2864,15 @@ function refreshCanvasPreviews(now = new Date()) {
     const needsRefresh = field.fldType === "TimeText" ||
       field.fldType === "DateText" ||
       field.fldType === "OffsetDateText" ||
-      (field.fldType === "Barcode" && field.barcode?.dataMatrix);
+      (field.fldType === "Barcode" && (field.barcode?.dataMatrix || field.barcode?.code128 || field.barcode?.qr));
     if (!needsRefresh) return;
+    // A date, HH:mm clock or static DataMatrix need not destroy/recreate its
+    // Konva children each second. Resolve source values first so referenced
+    // clocks, user edits and dynamic barcode payloads still update on time.
+    const refreshKey = getCanvasPreviewRefreshKey(field, now);
+    if (canvasPreviewRefreshKeys.get(field) === refreshKey && !shouldRetryNativeCanvasPreview(field, now)) return;
     if (rebuildFieldPreviewNode(field, now)) {
+      canvasPreviewRefreshKeys.set(field, refreshKey);
       changed = true;
       refreshSelectionBoundsForField(field);
     }
@@ -2487,7 +3064,6 @@ function refreshSelectedDynamicFieldPreview(now = new Date()) {
       const valueInput = elPropsPanel.querySelector('[data-dynamic-preview-value="1"]');
       if (valueInput && document.activeElement !== valueInput) {
         valueInput.value = value;
-        valueInput._updateCharacterCount?.();
       }
     }
   }
@@ -2495,10 +3071,15 @@ function refreshSelectedDynamicFieldPreview(now = new Date()) {
   refreshCanvasPreviews(now);
 }
 
+let dynamicFieldValueTicker = null;
+
 function startDynamicFieldValueTicker() {
-  window.setInterval(() => {
-    refreshSelectedDynamicFieldPreview();
-  }, 1000);
+  if (dynamicFieldValueTicker !== null) return;
+  const refresh = () => {
+    if (document.visibilityState !== "hidden") refreshSelectedDynamicFieldPreview();
+  };
+  dynamicFieldValueTicker = window.setInterval(refresh, 1000);
+  document.addEventListener?.("visibilitychange", refresh);
 }
 
 function makePreviewText(field, now = new Date(), options = {}) {
@@ -2621,20 +3202,34 @@ function setSelectedNames(names, primaryName = null) {
   if (typeof schedulePersistActiveTemplateTab === "function") schedulePersistActiveTemplateTab();
 }
 
-function renderUI() {
+function renderUI({ refreshTransformOnly = false } = {}) {
+  if (typeof isCanvasTransformInProgress === "function" && isCanvasTransformInProgress()) return;
+  const fields = getSelectedFields();
+  if (refreshTransformOnly) {
+    transformer.forceUpdate();
+    updateMultiSelectionGeometryPreview(fields);
+    uiLayer.draw();
+    return;
+  }
   transformer.nodes([]);
-  const nodes = getSelectedFields().map((field) => field._konva).filter(Boolean);
+  const nodes = fields.map((field) => field._konva).filter(Boolean);
   if (nodes.length) {
     transformer.nodes(nodes);
     disableTransformerNodeDragProxyForMultiSelection(nodes);
   }
   syncTransformerBackProxyForSelection(nodes);
+  updateMultiSelectionGeometryPreview(fields);
   uiLayer.draw();
   if (typeof syncPrecisionMoveControls === "function") syncPrecisionMoveControls();
   if (typeof syncPendingCanvasPlacementUI === "function") syncPendingCanvasPlacementUI();
 }
 
 function getFieldListPresentation(field) {
+  if (field?.barcode?.qr) return { icon: "/resourses/Icons/qr_24dp.svg", label: t("tool.qr") };
+  if (field?.barcode?.code128) return { icon: "/resourses/Icons/barcode_24dp.svg", label: t("tool.code128") };
+  if (["StaticGraphic", "VariableGraphic", "EmbeddedGraphic"].includes(field?.fldType)) {
+    return { icon: "/resourses/Icons/toolbox/image_24dp.svg", label: t("tool.image") };
+  }
   if (field?.fldType === "Barcode" && field.barcode?.dataMatrix) {
     const symbolSize = String(field.barcode.dataMatrix.symbolSize || "").trim();
     const symbolMatch = symbolSize.match(/^(\d+)\s*[xX×]\s*(\d+)$/);
@@ -2646,6 +3241,10 @@ function getFieldListPresentation(field) {
   }
 
   const presentationByType = {
+    ComplexText: {
+      icon: "/resourses/Icons/printer/description_24dp.svg",
+      label: t("tool.textBlock")
+    },
     FixedText: {
       icon: "/resourses/Icons/text_fields_24dp.svg",
       label: t(isUserEnteredTextField(field) ? "field.userEnteredText" : "field.fixedText")
@@ -2742,6 +3341,13 @@ function renderFieldLists() {
   });
 
   elFieldsList.innerHTML = "";
+  if (q && !filtered.length) {
+    const empty = document.createElement("div");
+    empty.className = "note leftPanelSearch__empty";
+    empty.setAttribute("role", "status");
+    empty.textContent = t("panel.search.noResults");
+    elFieldsList.appendChild(empty);
+  }
   const visibleNames = filtered.map((field) => field.name);
   for (const field of filtered) elFieldsList.appendChild(makeListItem(field, visibleNames));
 }
@@ -2825,41 +3431,159 @@ function centerOnField(field) {
   const host = elCanvasHost.getBoundingClientRect();
   const cx = (host.width / 2) - (r.x + r.width / 2) - stage.x();
   const cy = (host.height / 2) - (r.y + r.height / 2) - stage.y();
-  stage.position({ x: stage.x() + cx, y: stage.y() + cy });
+  stage.position(constrainStagePosition({ x: stage.x() + cx, y: stage.y() + cy }));
   stage.batchDraw();
   renderRulers();
 }
 
-function renderSelectionPanels() {
+let statusCursorPosition = null;
+let statusNumberFormatter = null;
+let statusNumberLanguage = null;
+
+function getStatusElement(id) {
+  return typeof document !== "undefined" ? document.getElementById?.(id) ?? null : null;
+}
+
+function setStatusText(id, text) {
+  const element = getStatusElement(id);
+  if (element && element.textContent !== text) element.textContent = text;
+}
+
+function formatStatusNumber(value) {
+  if (!Number.isFinite(value)) return "—";
+  const language = getCurrentUiLanguage();
+  if (!statusNumberFormatter || statusNumberLanguage !== language) {
+    statusNumberLanguage = language;
+    statusNumberFormatter = new Intl.NumberFormat(language, {
+      minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false
+    });
+  }
+  return statusNumberFormatter.format(Math.abs(value) < 0.005 ? 0 : value);
+}
+
+function updateStatusCursor(position = null) {
+  statusCursorPosition = position ? { x: position.x, y: position.y } : null;
+  // Pointer movement updates only these two numbers, keeping all nodes stable.
+  setStatusText("statusCursorX", formatStatusNumber(position?.x));
+  setStatusText("statusCursorY", formatStatusNumber(position?.y));
+}
+
+function updateStatusWarning(fields = null) {
+  const warning = getStatusElement("statusWarning");
+  if (!warning) return;
+  const invalid = new Set([
+    ...(state.validation?.invalidPrintableFieldNames || []),
+    ...(state.validation?.invalidHardwareFieldNames || [])
+  ]);
+  warning.hidden = !(fields || getSelectedFields()).some((field) => field.printed && invalid.has(field.name));
+}
+
+function renderStatusSelection(fields = null) {
+  const summary = getStatusElement("statusSummary");
+  if (!summary) return;
+  const placing = typeof pendingCanvasPlacement !== "undefined" && !!pendingCanvasPlacement;
+  const selected = state.xmlDoc && !placing ? fields || getSelectedFields() : [];
+  const field = selected.length === 1 ? selected[0] : null;
+  const presentation = field ? getFieldListPresentation(field) : null;
+  const message = placing ? t("placement.hint") : field ? field.name : selected.length
+    ? t("status.selectionCount", { count: selected.length })
+    : t(state.xmlDoc ? "status.nothingSelected" : "status.noTemplate");
+  setStatusText("statusSummary", message);
+  summary.title = message;
+  const icon = getStatusElement("statusObjectIcon");
+  icon.hidden = !field;
+  if (presentation) icon.setAttribute("src", presentation.icon);
+  const type = getStatusElement("statusType");
+  type.hidden = !field;
+  setStatusText("statusType", presentation?.label || "");
+  type.title = presentation?.label || "";
+  getStatusElement("statusPosition").hidden = !field;
+  setStatusText("statusX", formatStatusNumber(field ? internalToMm(field.geom.x) : NaN));
+  setStatusText("statusY", formatStatusNumber(field ? internalToMm(field.geom.y) : NaN));
+  // Mixed/hidden selections have no common printable rectangle. Reuse the
+  // existing rendered union only when it represents the entire selection.
+  const bounds = field?.geom || (selected.length > 1 && selected.every((item) => item.printed)
+    ? getFieldsRenderedUnionInternal(selected) : null);
+  getStatusElement("statusSize").hidden = !bounds;
+  setStatusText("statusWidth", formatStatusNumber(bounds ? internalToMm(bounds.w) : NaN));
+  setStatusText("statusHeight", formatStatusNumber(bounds ? internalToMm(bounds.h) : NaN));
+  updateStatusWarning(selected);
+  updateStatusCursor(statusCursorPosition);
+}
+
+let displayedInspector = null;
+
+function updateInspectorGeometryInputs(inspector, geometry) {
+  const values = [
+    [inspector.xInput, geometry.x],
+    [inspector.yInput, geometry.y],
+    [inspector.widthInput, geometry.w],
+    [inspector.heightInput, geometry.h]
+  ];
+  for (const [input, value] of values) {
+    if (!input || value == null) continue;
+    const displayValue = String(internalToMm(value));
+    if (input.value !== displayValue) input.value = displayValue;
+  }
+}
+
+function updateInspectorGeometryPreview(field, geometry) {
+  const inspector = displayedInspector;
+  if (inspector?.fields.length !== 1 || inspector.fields[0] !== field) return;
+  updateInspectorGeometryInputs(inspector, geometry);
+}
+
+function updateMultiSelectionGeometryPreview(fields) {
+  const inspector = displayedInspector;
+  if (fields.length < 2 || inspector?.fields.length !== fields.length ||
+      !fields.every((field, index) => field === inspector.fields[index])) return;
+  updateInspectorGeometryInputs(inspector, getMultiSelectionGeometryInternal(fields));
+}
+
+function renderSelectionPanels({ positionOnly = false } = {}) {
   const selectedFields = getSelectedFields();
   const f = selectedFields.length === 1 ? selectedFields[0] : null;
+  renderStatusSelection(selectedFields);
+  // Moving a field leaves the font list, barcode options and action buttons intact.
+  // A tab switch, a different selection or asynchronous text sizing needs a full refresh.
+  if (positionOnly && displayedInspector?.fields.length === selectedFields.length &&
+      selectedFields.every((field, index) => field === displayedInspector.fields[index]) &&
+      (!f || (f.geom.w === displayedInspector.width && f.geom.h === displayedInspector.height))) {
+    if (f) updateInspectorGeometryPreview(f, { x: f.geom.x, y: f.geom.y });
+    else updateMultiSelectionGeometryPreview(selectedFields);
+    return;
+  }
   syncInspectorShell(selectedFields);
+  const code128Editor = f && code128SourceEditor?.fieldName === f.name &&
+    code128SourceEditor.tabId === getActiveTemplateTab()?.id && f.barcode?.code128 && canEditCode128Data(f);
+  if (code128SourceEditor && !code128Editor) closeAdvancedEditorModal("code128");
+  displayedInspector = null;
 
   if (!selectedFields.length) {
     elPropsEmpty.classList.remove("hidden");
     elPropsPanel.classList.add("hidden");
+    elPropsPanel.innerHTML = "";
     elBtnDelete.disabled = true;
 
     elDmEmpty.classList.remove("hidden");
     elDmPanel.classList.add("hidden");
     elDmPanel.innerHTML = "";
-    elStatusLeft.textContent = t("status.nothingSelected");
     return;
   }
 
   elBtnDelete.disabled = false;
+  displayedInspector = { fields: selectedFields, width: f?.geom.w, height: f?.geom.h };
 
   if (selectedFields.length > 1) {
     elPropsEmpty.classList.add("hidden");
     elPropsPanel.classList.remove("hidden");
     elPropsPanel.innerHTML = "";
-    elPropsPanel.appendChild(buildMultiSelectionInspectorProps(selectedFields));
+    elPropsPanel.appendChild(buildMultiSelectionInspectorProps(selectedFields, displayedInspector));
 
     elDmEmpty.classList.remove("hidden");
     elDmPanel.classList.add("hidden");
     elDmPanel.innerHTML = "";
 
-    updateStatusSelectionMulti(selectedFields);
     return;
   }
 
@@ -2867,31 +3591,22 @@ function renderSelectionPanels() {
   elPropsPanel.classList.remove("hidden");
   elPropsPanel.innerHTML = "";
 
-  elPropsPanel.appendChild(buildObjectInspectorProps(f));
+  elPropsPanel.appendChild(buildObjectInspectorProps(f, displayedInspector));
 
-  if (f.fldType === "Barcode" && f.barcode?.dataMatrix) {
+  if (f.barcode?.dataMatrix || code128Editor) {
+    const segmentScrollTop = elDmPanel.querySelector(".dmSegments__list")?.scrollTop ?? 0;
+    $("dataMatrixEditorModalTitle").textContent = code128Editor ? "Code 128" : t("datamatrix.title");
     elDmEmpty.classList.add("hidden");
     elDmPanel.classList.remove("hidden");
     elDmPanel.innerHTML = "";
-    elDmPanel.appendChild(buildDataMatrixPanel(f));
+    elDmPanel.appendChild(code128Editor ? buildCode128CompositionPanel(f, code128SourceEditor) : buildDataMatrixPanel(f));
+    elDmPanel.querySelector(".dmSegments__list").scrollTop = segmentScrollTop;
   } else {
     elDmEmpty.classList.remove("hidden");
     elDmPanel.classList.add("hidden");
     elDmPanel.innerHTML = "";
   }
 
-  updateStatusSelection(f);
-}
-
-function updateStatusSelection(f) {
-  elStatusLeft.textContent =
-    `${t("status.selected")}: ${f.name} | ${f.fldType} | X=${internalToMm(f.geom.x).toFixed(2)} ` +
-    `Y=${internalToMm(f.geom.y).toFixed(2)} W=${internalToMm(f.geom.w).toFixed(2)} ` +
-    `H=${internalToMm(f.geom.h).toFixed(2)} (mm)`;
-}
-
-function updateStatusSelectionMulti(fields) {
-  elStatusLeft.textContent = t("status.selectedMultiple", { count: fields.length });
 }
 
 function boundsOverlapWithGapInternal(a, b, gap = 0) {
@@ -3154,17 +3869,22 @@ function renderTemplateSizePanel() {
   wrap.appendChild(fieldRow(t("template.width"), inputNumber(currentWidthMm, (v) => updateTemplateSize(v, currentHeightMm, { changedDimension: "width" }), { min: 0.01, max: maxWidthMm, step: 0.01 })));
   wrap.appendChild(fieldRow(t("template.height"), inputNumber(currentHeightMm, (v) => updateTemplateSize(currentWidthMm, v, { changedDimension: "height" }), { min: 0.01, max: maxHeightMm, step: 0.01 })));
 
-  const note = document.createElement("div");
-  note.className = "note templateSizeNote";
-  note.textContent = t("template.sizeLimit", {
-    maxWidth: maxWidthMm?.toFixed(2) ?? "—",
-    maxHeight: maxHeightMm?.toFixed(2) ?? "—",
-    usedWidth: currentWidthMm.toFixed(2),
-    usedHeight: currentHeightMm.toFixed(2)
+  const numberFormat = new Intl.NumberFormat(getCurrentUiLanguage(), {
+    maximumFractionDigits: 2, useGrouping: false
   });
+  const sizeRows = [
+    ["template.sizeLimitLabel", maxWidthMm, maxHeightMm],
+    ["template.sizeUsedLabel", currentWidthMm, currentHeightMm]
+  ].map(([label, width, height]) => [
+    t(label),
+    t("template.sizeDimensions", {
+      width: width == null ? "—" : numberFormat.format(width),
+      height: height == null ? "—" : numberFormat.format(height)
+    })
+  ]);
 
   elTemplateSizePanel.appendChild(wrap);
-  elTemplateSizePanel.appendChild(note);
+  elTemplateSizePanel.appendChild(createInspectorSummary(sizeRows));
   if (limitStatus.exceeded) {
     const warning = document.createElement("div");
     warning.className = "note note--error";
@@ -3266,13 +3986,5 @@ function renderTemplateTargetPanel() {
     )
   ));
 
-  const note = document.createElement("div");
-  note.className = "note";
-  const currentDesignedFor = currentPrinterModel
-    ? buildDesignedForLabel(currentPrinterModel, currentPrintMode)
-    : String(state.docMeta.designedFor ?? "").trim();
-  note.textContent = t("template.designedFor", { value: currentDesignedFor });
-
   elTemplateTargetPanel.appendChild(wrap);
-  elTemplateTargetPanel.appendChild(note);
 }

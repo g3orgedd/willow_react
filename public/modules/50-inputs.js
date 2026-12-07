@@ -162,6 +162,20 @@ function fieldRow(label, inputEl) {
   return row;
 }
 
+function createInspectorSummary(entries) {
+  const summary = document.createElement("dl");
+  summary.className = "inspectorSummary";
+  for (const [label, value] of entries) {
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const description = document.createElement("dd");
+    description.textContent = value;
+    summary.appendChild(term);
+    summary.appendChild(description);
+  }
+  return summary;
+}
+
 function labeledMini(label, el) {
   const wrap = document.createElement("div");
   wrap.style.display = "flex";
@@ -204,6 +218,7 @@ function closeCustomSelect() {
   const menu = getCustomSelectMenu();
   menu.hidden = true;
   menu.innerHTML = "";
+  if (menu.parentElement !== document.body) document.body.appendChild(menu);
   activeCustomSelect = null;
 }
 
@@ -226,7 +241,9 @@ function positionCustomSelectMenu(selectEl) {
   const minTop = viewportTop + viewportGap;
   const maxRight = viewportLeft + viewportWidth - viewportGap;
   const maxBottom = viewportTop + viewportHeight - viewportGap;
-  const width = Math.min(Math.max(rect.width, 120), Math.max(0, viewportWidth - viewportGap * 2));
+  const requestedWidth = Number(selectEl.dataset.menuWidth);
+  const preferredWidth = Number.isFinite(requestedWidth) && requestedWidth > 0 ? requestedWidth : rect.width;
+  const width = Math.min(Math.max(preferredWidth, 120), Math.max(0, viewportWidth - viewportGap * 2));
   const below = maxBottom - rect.bottom - gap;
   const above = rect.top - gap - minTop;
 
@@ -284,11 +301,19 @@ function buildCustomSelectMenu(selectEl) {
       if (selectEl.disabled) return;
 
       const previousValue = selectEl.value;
+      const optionHadFocus = document.activeElement === optionButton;
       selectEl.value = option.value;
       syncCustomSelectControl(selectEl);
       closeCustomSelect();
       if (selectEl.value !== previousValue) {
         selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      // The clicked option is removed with the portal. Keep keyboard navigation
+      // at its trigger instead of leaving focus on the document body.
+      const trigger = selectEl._customSelectButton;
+      if (optionHadFocus && document.activeElement === document.body &&
+          trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length) {
+        trigger.focus({ preventScroll: true });
       }
     });
 
@@ -324,6 +349,10 @@ function openCustomSelect(selectEl) {
   }
 
   closeCustomSelect();
+  const menu = getCustomSelectMenu();
+  // A modal dialog makes controls outside its top layer inert.
+  const dialog = selectEl.closest("dialog:modal");
+  if (dialog) dialog.appendChild(menu);
   buildCustomSelectMenu(selectEl);
   activeCustomSelect = {
     selectEl,
@@ -333,9 +362,12 @@ function openCustomSelect(selectEl) {
 
   activeCustomSelect.root.classList.add("is-open");
   activeCustomSelect.button.setAttribute("aria-expanded", "true");
-  const menu = getCustomSelectMenu();
   menu.hidden = false;
   positionCustomSelectMenu(selectEl);
+  if (selectEl.dataset.navigateOptions === "1") {
+    (menu.querySelector('[aria-selected="true"]') || menu.querySelector('[role="option"]'))?.focus({ preventScroll: true });
+    menu.querySelector(":focus")?.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function ensureCustomSelectListeners() {
@@ -350,6 +382,29 @@ function ensureCustomSelectListeners() {
   }, true);
 
   document.addEventListener("keydown", (event) => {
+    if (!event.defaultPrevented && activeCustomSelect?.selectEl.dataset.navigateOptions === "1") {
+      const { button } = activeCustomSelect;
+      if ((event.key === "Enter" || event.key === " ") && event.target.matches('[role="option"]')) {
+        event.preventDefault();
+        event.target.click();
+        return;
+      }
+      if (event.key === "Escape" || event.key === "Tab") {
+        closeCustomSelect();
+        button.focus({ preventScroll: true });
+        if (event.key === "Escape") event.preventDefault();
+        return;
+      }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        const options = Array.from(getCustomSelectMenu().querySelectorAll('[role="option"]'));
+        const index = options.indexOf(document.activeElement);
+        const last = options.length - 1;
+        const target = event.key === "Home" ? 0 : event.key === "End" ? last
+          : Math.min(last, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
+        options[target]?.focus();
+        event.preventDefault();
+      }
+    }
     if (event.key === "Escape") closeCustomSelect();
   });
 
@@ -401,7 +456,9 @@ function enhanceSelectControl(selectEl) {
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    const wasOpen = activeCustomSelect?.selectEl === selectEl;
     openCustomSelect(selectEl);
+    if (wasOpen) button.blur();
   });
 
   button.addEventListener("keydown", (event) => {
@@ -427,7 +484,7 @@ function scheduleEnhanceSelectControl(selectEl) {
   else setTimeout(enhance, 0);
 }
 
-function stepCustomNumberControl(inputEl, direction) {
+function stepCustomNumberControl(inputEl, direction, commit = true) {
   if (!inputEl || inputEl.disabled || inputEl.readOnly) return;
   const previousValue = inputEl.value;
 
@@ -441,7 +498,8 @@ function stepCustomNumberControl(inputEl, direction) {
   inputEl.focus({ preventScroll: true });
   if (inputEl.value === previousValue) return;
   inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-  inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+  if (commit) inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
 }
 
 function syncCustomNumberControl(inputEl) {
@@ -449,6 +507,55 @@ function syncCustomNumberControl(inputEl) {
   if (!buttons) return;
   const disabled = !!inputEl.disabled || !!inputEl.readOnly;
   buttons.forEach((button) => { button.disabled = disabled; });
+}
+
+function bindCustomNumberButton(button, inputEl, direction) {
+  let stopRepeat;
+
+  button.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary || button.disabled) return;
+    event.preventDefault();
+    stopRepeat?.();
+    if (!button.isConnected) return;
+    button.setPointerCapture(event.pointerId);
+    button.classList.add("is-pressing");
+
+    const press = new AbortController();
+    const { signal } = press;
+    let changed = false;
+    const step = () => {
+      if (stepCustomNumberControl(inputEl, direction, false)) changed = true;
+    };
+    let repeat;
+    const delay = window.setTimeout(() => {
+      repeat = window.setInterval(() => {
+        if (!button.isConnected || inputEl.disabled || inputEl.readOnly) stop();
+        else step();
+      }, 85);
+    }, 350);
+    const stop = () => {
+      window.clearTimeout(delay);
+      window.clearInterval(repeat);
+      button.classList.remove("is-pressing");
+      press.abort();
+      stopRepeat = undefined;
+      // Commit after the hold because change handlers may rebuild the field.
+      if (changed && inputEl.isConnected) inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    stopRepeat = stop;
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      button.addEventListener(type, (release) => {
+        if (release.pointerId === event.pointerId) stop();
+      }, { signal });
+    }
+    window.addEventListener("blur", stop, { signal });
+    step();
+    if (!button.isConnected) stop();
+  });
+
+  button.addEventListener("click", (event) => {
+    if (event.detail === 0) stepCustomNumberControl(inputEl, direction);
+  });
 }
 
 function enhanceNumberControl(inputEl) {
@@ -466,20 +573,25 @@ function enhanceNumberControl(inputEl) {
 
   const controls = document.createElement("div");
   controls.className = "customNumber__controls";
+  const svgNamespace = "http://www.w3.org/2000/svg";
   const buttons = [
-    { direction: 1, className: "customNumber__button--up", label: t("number.increase") },
-    { direction: -1, className: "customNumber__button--down", label: t("number.decrease") }
+    { direction: 1, className: "customNumber__button--up", label: t("number.increase"), path: "M6 12h12M12 6v12" },
+    { direction: -1, className: "customNumber__button--down", label: t("number.decrease"), path: "M6 12h12" }
   ].map((item) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `customNumber__button ${item.className}`;
     button.setAttribute("aria-label", item.label);
 
-    const icon = document.createElement("span");
-    icon.className = "customNumber__icon";
+    const icon = document.createElementNS(svgNamespace, "svg");
+    icon.setAttribute("class", "customNumber__icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
     icon.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svgNamespace, "path");
+    path.setAttribute("d", item.path);
+    icon.appendChild(path);
     button.appendChild(icon);
-    button.addEventListener("click", () => stepCustomNumberControl(inputEl, item.direction));
+    bindCustomNumberButton(button, inputEl, item.direction);
     controls.appendChild(button);
     return button;
   });
@@ -508,6 +620,7 @@ function createMaterialSelect(items, currentValue, onChange, opts = {}) {
   const sel = document.createElement("select");
   sel.className = "select";
   if (opts.disabled) sel.disabled = true;
+  if (opts.navigateOptions) sel.dataset.navigateOptions = "1";
 
   const current = String(currentValue ?? "");
   populateSelectOptions(sel, items, current);
@@ -634,6 +747,50 @@ function selectSymbolSize(value, onChange) {
     current,
     (nextValue) => onChange(normalizeDataMatrixSymbolSizeValue(nextValue, "22X22"))
   );
+}
+
+function animateInspectorSegmentSelection(control, previousTransform) {
+  if (!control) return;
+  const indicator = getComputedStyle(control, "::before");
+  const duration = parseFloat(indicator.transitionDuration) * 1000;
+  if (duration && previousTransform !== indicator.transform) {
+    control.animate([{ transform: previousTransform }, { transform: indicator.transform }], {
+      duration, easing: indicator.transitionTimingFunction, pseudoElement: "::before"
+    });
+  }
+}
+
+function selectOrientation(value, onChange, { mixed = false } = {}) {
+  const selectedAngle = mixed ? null : normalizeOrientation(value);
+  const control = document.createElement("div");
+  control.className = "snLengthSelector inspectorSegmentedSelector orientationSelector";
+  control.setAttribute("role", "radiogroup");
+  if (mixed) control.setAttribute("aria-description", t("common.mixed"));
+  else control.style.setProperty("--inspector-segment-index", ALLOWED_ORIENTATIONS.indexOf(selectedAngle));
+
+  for (const angle of ALLOWED_ORIENTATIONS) {
+    const segment = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "fieldOrientation";
+    radio.value = String(angle);
+    radio.checked = angle === selectedAngle;
+    radio.tabIndex = radio.checked || (mixed && angle === ALLOWED_ORIENTATIONS[0]) ? 0 : -1;
+    radio.addEventListener("change", () => {
+      if (!radio.checked || angle === selectedAngle) return;
+      const wasFocused = document.activeElement === radio;
+      const previousTransform = mixed ? null : getComputedStyle(control, "::before").transform;
+      onChange(angle);
+      const next = elPropsPanel.querySelector(".orientationSelector");
+      if (previousTransform !== null) animateInspectorSegmentSelection(next, previousTransform);
+      if (wasFocused) next?.querySelector("input:checked")?.focus({ preventScroll: true });
+    });
+    const label = document.createElement("span");
+    label.textContent = `${angle}\u00B0`;
+    segment.append(radio, label);
+    control.appendChild(segment);
+  }
+  return control;
 }
 
 function selectOffsetName(value, onChange) {

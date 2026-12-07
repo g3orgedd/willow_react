@@ -1,0 +1,7 @@
+.templateTestDataDialog::backdrop { background: var(--md-sys-color-scrim); backdrop-filter: blur(6px); }
+.templateTestData .modal__title { margin: 0; }
+.templateTestData__fields { display: grid; align-content: start; gap: 12px; overscroll-behavior: contain; }
+.templateTestData__fields label { display: grid; min-width: 0; gap: 6px; overflow-wrap: anywhere; }
+.templateTestData__fields .input { width: 100%; min-width: 0; }
+.templateTestData__empty { color: var(--md-sys-color-on-surface-variant); }
+.templateTestData .modal__actions { flex: 0 0 auto; flex-wrap: wrap; }

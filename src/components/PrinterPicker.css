@@ -1,0 +1,22 @@
+.printerPicker.customSelect { flex:0 1 auto; width:max-content; min-width:0; max-width:100%; }
+/* The visible chevron starts 5px inside its 20px mask, which is inset by 12px. */
+.printerConfig .printerPicker .btn.customSelect__button { display:flex; align-items:center; width:100%; height:40px; min-height:40px; padding-inline:17px 36px; border:0; background:transparent; color:var(--md-sys-color-on-surface); font-size:1rem; line-height:1.5; }
+.printerConfig .printerPicker .customSelect__button:is(:hover, [aria-expanded="true"]) { background:color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent); }
+.printerConfig .printerPicker .customSelect__button:focus-visible:where(:not([data-no-focus-ring])) { outline:2px solid var(--md-sys-color-primary); outline-offset:-2px; }
+.printerConfig .printerPicker .customSelect__button:disabled { background:transparent; color:var(--md-sys-color-on-surface-variant); }
+.printerPicker__value.customSelect__value { display:flex; align-items:baseline; gap:6px; min-width:0; max-width:100%; }
+.printerPicker__value > strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:1rem; font-weight:500; }
+.printerPicker__separator { flex:0 0 auto; color:var(--md-sys-color-on-surface-variant); }
+.printerPicker__value > .printerConfig__endpointAddress { flex:0 0 auto; font-size:1rem; color:var(--md-sys-color-on-surface-variant); }
+.printerPicker__value > .printerConfig__endpointAddress.is-primary { min-width:0; flex:0 1 auto; font-size:1rem; color:var(--md-sys-color-on-surface); }
+.printerPickerMenu.inspectorPopover { position:fixed; inset:auto; margin:0; display:flex; flex-direction:column; gap:4px; padding:5px; border:1px solid var(--app-field-border); border-radius:var(--app-radius-s); background:var(--md-sys-color-surface-container); color:var(--md-sys-color-on-surface); overflow:hidden; animation:none; }
+.printerPickerMenu:not(:popover-open) { display:none; }
+.printerPickerMenu[aria-hidden="true"] { pointer-events:none; }
+.printerPickerMenu__options { display:grid; flex:0 1 auto; gap:3px; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.printerPickerMenu .printerPickerMenu__option { gap:12px; min-height:56px; padding:8px 12px; }
+.printerPickerMenu__copy { display:grid; flex:1; min-width:0; gap:3px; }
+.printerPickerMenu__copy > strong { font-size:1rem; font-weight:500; overflow-wrap:anywhere; }
+.printerPickerMenu__copy > small { font-size:.875rem; font-weight:400; color:var(--md-sys-color-on-surface-variant); overflow-wrap:anywhere; }
+.printerPickerMenu__check { width:18px; height:18px; flex:0 0 18px; fill:currentColor; }
+.printerPickerMenu .printerPickerMenu__manage { flex:0 0 auto; min-height:44px; margin-top:1px; font-size:.875rem; color:var(--md-sys-color-primary); }
+.printerPickerMenu__empty { margin:0; padding:12px; font-size:.875rem; color:var(--md-sys-color-on-surface-variant); }

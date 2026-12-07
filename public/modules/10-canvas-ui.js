@@ -10,11 +10,17 @@ let confirmationModalConfirmHandler = null;
 let confirmationModalCancelHandler = null;
 let transformerOperation = null;
 let inspectorCollapsedPreference = false;
+let inspectorCollapseRevision = 0;
 let inspectorObjectMenuReturnFocus = null;
 let inspectorAppSettingsReturnFocus = null;
 let leftPanelCollapsedPreference = false;
+let leftPanelCollapseRevision = 0;
 let leftPanelSearchOpen = false;
 let leftAddObjectReturnFocus = null;
+
+function isCanvasTransformInProgress() {
+  return !!transformerOperation && transformerOperation.document === state.xmlDoc;
+}
 
 function snapCanvasRotationDegrees(value) {
   const numericValue = Number(value);
@@ -120,6 +126,86 @@ function applyDataMatrixResizeMetricsAfterGeometryChange(field, resizeMetrics, p
   return true;
 }
 
+function getCanvasFieldResize(field) {
+  const group = field._konva;
+  const rect = group.findOne("Rect");
+  if (!rect) return null;
+
+  const scaleX = group.scaleX();
+  const scaleY = group.scaleY();
+  let width = Math.max(5, rect.width() * Math.abs(scaleX));
+  let height = Math.max(5, rect.height() * Math.abs(scaleY));
+  const barcode = field.barcode;
+  let nextBarcode = barcode;
+  let dataMatrixMetrics = null;
+
+  if (barcode?.code128) {
+    // The transform scales the group in page axes, while modules and bar
+    // height are measured in the field's original orientation.
+    const sideways = field.orientation === 90 || field.orientation === 270;
+    const widthScale = Math.abs(sideways ? scaleY : scaleX);
+    const heightScale = Math.abs(sideways ? scaleX : scaleY);
+    const settings = barcode.code128;
+    width = rect.width();
+    height = rect.height();
+    if (widthScale !== 1 && !Number(settings.manualEncoding)) {
+      const { along: axis } = getCode128FieldAxes(field.orientation);
+      const oldDots = Math.round(getCode128ModuleInternal(settings.mag, axis) * axis);
+      const dots = Math.max(1, Math.round(oldDots * widthScale));
+      const mag = Math.round(dots * 10 / axis);
+      if (dots !== oldDots && measureCode128Width(makePreviewText(field), mag, barcode.quietMargin, axis, settings) != null) {
+        nextBarcode = { ...barcode, code128: { ...settings, mag } };
+      }
+    }
+    if (heightScale !== 1) {
+      const oldBars = Number(barcode.bcH) || field.geom.h;
+      nextBarcode = { ...nextBarcode, bcH: Math.max(1, Math.round(oldBars * heightScale)) };
+    }
+    if (nextBarcode !== barcode) {
+      const geometry = measureCode128Field(field, makePreviewText(field), nextBarcode);
+      height = mmToPx(internalToMm(geometry.h));
+      if (nextBarcode.code128 !== settings) width = mmToPx(internalToMm(geometry.w));
+    }
+  } else if (barcode?.qr) {
+    const artwork = buildQrArtwork(makePreviewText(field), barcode);
+    width = rect.width();
+    height = rect.height();
+    if (artwork && (scaleX !== 1 || scaleY !== 1)) {
+      const factor = Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? Math.abs(scaleX) : Math.abs(scaleY);
+      const currentModule = Number(barcode.qr.moduleSize ?? 25);
+      const request = mmToInternal(pxToMm(rect.width() * factor));
+      const resolution = getNativeTextRenderResolution().xRes;
+      let bestSide = measureQrExtent(artwork.total, currentModule, resolution);
+      let bestModule = currentModule;
+      for (const mm of DATA_MATRIX_MODULE_SIZES) {
+        const module = mmToInternal(mm);
+        const side = measureQrExtent(artwork.total, module, resolution);
+        if (Math.abs(side - request) < Math.abs(bestSide - request)) {
+          bestSide = side;
+          bestModule = module;
+        }
+      }
+      if (bestModule !== currentModule) {
+        const dots = Math.max(1, Math.round(bestModule * resolution));
+        const module = getQrResizedModule(dots, resolution);
+        nextBarcode = { ...barcode, qr: { ...barcode.qr, moduleSize: module }, bcH: artwork.total * module };
+        width = height = mmToPx(internalToMm(bestSide));
+      }
+    }
+  } else if (field.fldType === "Barcode" && barcode?.dataMatrix) {
+    dataMatrixMetrics = getDataMatrixResizeMetrics(field, width, height);
+    if (dataMatrixMetrics) {
+      width = dataMatrixMetrics.widthPx;
+      height = dataMatrixMetrics.heightPx;
+    }
+  }
+
+  return {
+    geometry: pxGeomToInternal(group.x(), group.y(), width, height),
+    scaleX, scaleY, nextBarcode, dataMatrixMetrics
+  };
+}
+
 function isEditableEventTarget(target) {
   const element = target instanceof Element ? target : null;
   if (!element) return false;
@@ -144,8 +230,7 @@ function initCanvas() {
 
   stage = new Konva.Stage({
     container: "canvasHost",
-    width: rect.width,
-    height: rect.height,
+    ...getCanvasHostSize(rect),
     draggable: false
   });
   requestAnimationFrame(() => initialLayoutApp?.classList.remove("app--initialPanelLayout"));
@@ -157,6 +242,7 @@ function initCanvas() {
   stage.add(gridLayer);
   stage.add(objLayer);
   stage.add(uiLayer);
+  syncCanvasLayerDisplaySize();
 
   transformer = new Konva.Transformer({
     rotateEnabled: true,
@@ -194,6 +280,19 @@ function initCanvas() {
   uiLayer.add(selectionRect);
   uiLayer.add(transformer);
 
+  stage.on("contextmenu", (event) => {
+    if (isMobilePanMode || pendingCanvasPlacement || transformer.nodes().length < 2) return;
+
+    const pointer = stage.getPointerPosition();
+    const bounds = transformer.findOne(".back")?.getClientRect();
+    if (!pointer || !bounds || pointer.x < bounds.x || pointer.x > bounds.x + bounds.width ||
+        pointer.y < bounds.y || pointer.y > bounds.y + bounds.height) return;
+
+    if (openInspectorObjectMenuAt(event.evt?.clientX, event.evt?.clientY)) {
+      event.evt?.preventDefault?.();
+    }
+  });
+
   stage.on("mousedown", (e) => {
     const button = e.evt?.button ?? 0;
     if (button === 1) {
@@ -223,10 +322,12 @@ function initCanvas() {
 
     if (isPanning && panStart) {
       updateStagePan();
+      updateStatusCursor(pxToMmWorld(p.x, p.y));
       return;
     }
 
     if (isSelectionBoxActive && selectionStart) {
+      updateStatusCursor(pxToMmWorld(p.x, p.y));
       const local = getStageLocalPointerPosition();
       if (!local) return;
       selectionRect.setAttrs({
@@ -240,8 +341,7 @@ function initCanvas() {
       return;
     }
 
-    const mm = pxToMmWorld(p.x, p.y);
-    elStatusRight.textContent = `Cursor: X = ${mm.x.toFixed(2)} mm  Y = ${mm.y.toFixed(2)} mm`;
+    updateStatusCursor(pxToMmWorld(p.x, p.y));
   });
 
   stage.on("mouseup", () => {
@@ -301,13 +401,7 @@ function initCanvas() {
     stopStagePan();
   });
 
-  elCanvasHost.addEventListener("wheel", (ev) => {
-    if (!ev.ctrlKey) return;
-    ev.preventDefault();
-    const delta = -ev.deltaY;
-    const step = delta > 0 ? 10 : -10;
-    setZoom(clamp(25, 400, zoomPct + step));
-  }, { passive: false });
+  elCanvasHost.addEventListener("wheel", handleCanvasZoomWheel, { passive: false });
 
   initCanvasHostResize();
 
@@ -317,30 +411,22 @@ function initCanvas() {
       clearPendingCanvasPlacement();
       return;
     }
-    if (isEditableEventTarget(e.target)) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        if (elSaveTemplateModal && !elSaveTemplateModal.classList.contains("hidden")) {
-          saveTemplateFromDialog();
-        } else {
-          openSaveTemplateModal();
-        }
-      }
-      return;
-    }
-    if (handleMoveSelectionKeydown(e)) return;
-    if (e.code === "Space") isSpaceDown = true;
-    if (e.key === "Delete") deleteSelected();
-    if (matchesPrimaryShortcut(e, "KeyZ", "z")) { e.preventDefault(); undo(); }
-    if (matchesPrimaryShortcut(e, "KeyY", "y")) { e.preventDefault(); redo(); }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    if (matchesPrimaryShortcut(e, "KeyS", "s")) {
       e.preventDefault();
       if (elSaveTemplateModal && !elSaveTemplateModal.classList.contains("hidden")) {
         saveTemplateFromDialog();
       } else {
         openSaveTemplateModal();
       }
+      return;
     }
+    if (isEditableEventTarget(e.target)) return;
+    if (handleMoveSelectionKeydown(e)) return;
+    if (e.code === "Space") isSpaceDown = true;
+    if (e.key === "Delete") deleteSelected();
+    if (e.shiftKey) return;
+    if (matchesPrimaryShortcut(e, "KeyZ", "z")) { e.preventDefault(); undo(); }
+    if (matchesPrimaryShortcut(e, "KeyY", "y")) { e.preventDefault(); redo(); }
   });
   window.addEventListener("keyup", (e) => { if (e.code === "Space") { isSpaceDown = false; stopStagePan(); } });
   window.addEventListener("mouseup", (e) => { if (e.button === 1) stopStagePan(); });
@@ -349,18 +435,37 @@ function initCanvas() {
   transformer.on("transformstart", () => {
     const selectedFields = getSelectedFields().filter((field) => field._konva);
     transformerOperation = {
+      document: state.xmlDoc,
       kind: transformer.getActiveAnchor?.() === "rotater" ? "rotate" : "resize",
       historySnapshot: snapshotState(),
       before: selectedFields.map((field) => ({
         name: field.name,
         orientation: normalizeOrientation(field.orientation),
         geometry: { ...field.geom },
+        scale: { x: field._konva.scaleX(), y: field._konva.scaleY() },
         text: field.text ? {
           pitch: getEffectiveTextPitch(field, 10),
           xMag: Number(field.text.xMag) || 100
         } : null
       }))
     };
+  });
+
+  transformer.on("transform", () => {
+    if (!isCanvasTransformInProgress() || transformerOperation.kind !== "resize") return;
+    const fields = getSelectedFields();
+    if (fields.length > 1) {
+      updateMultiSelectionGeometryPreview(fields);
+      return;
+    }
+    if (fields.length !== 1 || !fields[0]._konva) return;
+    const field = fields[0];
+    const resize = getCanvasFieldResize(field);
+    if (!resize) return;
+    const { geometry, nextBarcode } = resize;
+    // The Code 128 inspector displays bar height separately from glyph bounds.
+    const barHeight = nextBarcode?.code128 ? nextBarcode.bcH : null;
+    updateInspectorGeometryPreview(field, { ...geometry, h: barHeight ?? geometry.h });
   });
 
   // Transformer transformend => save rotation or resize in CIFF geometry.
@@ -387,45 +492,30 @@ function initCanvas() {
     const dataMatrixResizeMetrics = new Map();
 
     selectedFields.forEach((field) => {
-      const group = field._konva;
-      const rect = group.findOne("Rect");
-      if (!rect) return;
-
-      const scaleX = group.scaleX();
-      const scaleY = group.scaleY();
-
-      let newW = Math.max(5, rect.width() * Math.abs(scaleX));
-      let newH = Math.max(5, rect.height() * Math.abs(scaleY));
-
-      group.scaleX(1);
-      group.scaleY(1);
-
-      if (field.fldType === "Barcode" && field.barcode?.dataMatrix) {
-        const resizeMetrics = getDataMatrixResizeMetrics(field, newW, newH);
-        if (resizeMetrics) {
-          dataMatrixResizeMetrics.set(field.name, resizeMetrics);
-          newW = resizeMetrics.widthPx;
-          newH = resizeMetrics.heightPx;
-        }
+      const resize = getCanvasFieldResize(field);
+      if (!resize) return;
+      const { geometry: geomNew, scaleX, scaleY, nextBarcode, dataMatrixMetrics } = resize;
+      if (nextBarcode !== field.barcode) {
+        field.barcode.bcH = nextBarcode.bcH;
+        if (field.barcode.code128) field.barcode.code128.mag = nextBarcode.code128.mag;
+        else field.barcode.qr.moduleSize = nextBarcode.qr.moduleSize;
       }
+      if (dataMatrixMetrics) dataMatrixResizeMetrics.set(field.name, dataMatrixMetrics);
 
-      rect.width(newW);
-      rect.height(newH);
+      // Keep the exact dragged artwork until renderObjects can replace the
+      // complete frame. Resetting its scale here exposes the old-size glyphs
+      // while the new native font request is pending.
 
-      const label = group.findOne("Text");
-      if (label) {
-        label.width(Math.max(0, newW - 12));
-        label.height(Math.max(0, newH - 8));
+      Object.assign(field.geom, geomNew);
+      if (field.fldType === "ComplexText") {
+        field.block = { ...field.block, width: geomNew.w, height: geomNew.h };
       }
-
-      const geomNew = pxGeomToInternal(group.x(), group.y(), newW, newH);
-      field.geom.x = geomNew.x;
-      field.geom.y = geomNew.y;
-      field.geom.w = geomNew.w;
-      field.geom.h = geomNew.h;
-      if (field.text && field.fldType !== "Barcode" && typeof applyTextResizeTransform === "function") {
+      if (field.text && field.fldType !== "Barcode" && field.fldType !== "ComplexText" && typeof applyTextResizeTransform === "function") {
         const previous = before.find((item) => item.name === field.name);
-        applyTextResizeTransform(field, previous?.text, scaleX, scaleY);
+        // A second resize may start before the previous native result arrives.
+        // Apply only this gesture's scale to the already committed font size.
+        applyTextResizeTransform(field, previous?.text,
+          scaleX / (previous?.scale?.x || 1), scaleY / (previous?.scale?.y || 1));
       }
     });
 
@@ -462,16 +552,29 @@ function initCanvas() {
 }
 
 function matchesPrimaryShortcut(e, code, key) {
-  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
+  if (e.defaultPrevented || e.isComposing) return false;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.getModifierState("AltGraph")) return false;
 
-  // KeyboardEvent.code is based on the physical key and does not depend on
-  // the active keyboard layout. Keep event.key as a fallback for older paths.
-  return e.code === code || String(e.key || "").toLowerCase() === key;
+  // A known physical key takes precedence over the letter from the layout.
+  if (e.code && e.code !== "Unidentified") return e.code === code;
+  return e.key?.toLowerCase() === key;
 }
 
 function cancelStagePanEvent(e, options = {}) {
   if (options.cancelBubble && e) e.cancelBubble = true;
   if (options.preventDefault && e?.evt?.cancelable) e.evt.preventDefault();
+}
+
+function constrainStagePosition(position) {
+  const x = Number(position?.x);
+  const y = Number(position?.y);
+  const minX = Math.min(20, stage.width() - mmToPx(200));
+  const minY = Math.min(20, stage.height() - mmToPx(150));
+  return {
+    // The far edge of the viewport stops at the requested ruler coordinates.
+    x: Number.isFinite(x) ? Math.max(minX, Math.min(20, x)) : 20,
+    y: Number.isFinite(y) ? Math.max(minY, Math.min(20, y)) : 20
+  };
 }
 
 function startStagePan(e, options = {}) {
@@ -500,7 +603,10 @@ function updateStagePan(e, options = {}) {
 
   const dx = p.x - panStart.px;
   const dy = p.y - panStart.py;
-  stage.position({ x: panStart.x + dx, y: panStart.y + dy });
+  const position = constrainStagePosition({ x: panStart.x + dx, y: panStart.y + dy });
+  stage.position(position);
+  // Discard movement beyond a boundary so reversing the drag responds at once.
+  panStart = { x: position.x, y: position.y, px: p.x, py: p.y };
   stage.batchDraw();
   renderRulers();
 }
@@ -549,6 +655,25 @@ function setMobilePanMode(enabled) {
 let canvasResizeFrame = null;
 let canvasResizeNeedsRulers = false;
 
+function getCanvasHostSize(rect) {
+  const ratio = stage?.getLayers?.()[0]?.getCanvas().getPixelRatio()
+    || globalThis.Konva?.pixelRatio || window.devicePixelRatio || 1;
+  // Cover the host in device pixels and keep the Stage and hit canvas on whole CSS pixels.
+  const cover = (length) => Math.ceil(Math.ceil(length * ratio) / ratio);
+  return { width: cover(rect.width), height: cover(rect.height) };
+}
+
+function syncCanvasLayerDisplaySize() {
+  for (const layer of stage.getLayers?.() || []) {
+    const canvas = layer.getNativeCanvasElement();
+    const ratio = layer.getCanvas().getPixelRatio();
+    // Konva truncates backing dimensions but uses the unrounded logical size in CSS.
+    // Display at the backing scale so panel animation can't stretch the artwork.
+    canvas.style.width = `${canvas.width / ratio}px`;
+    canvas.style.height = `${canvas.height / ratio}px`;
+  }
+}
+
 function scheduleCanvasHostResize(forceRulers = false) {
   canvasResizeNeedsRulers ||= forceRulers;
   if (canvasResizeFrame !== null) return;
@@ -559,10 +684,13 @@ function scheduleCanvasHostResize(forceRulers = false) {
     if (!stage || !elCanvasHost) return;
     const rect = elCanvasHost.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
+    const size = getCanvasHostSize(rect);
     const current = stage.size();
-    const changed = current.width !== rect.width || current.height !== rect.height;
+    const changed = current.width !== size.width || current.height !== size.height;
     if (changed) {
-      stage.size({ width: rect.width, height: rect.height });
+      stage.size(size);
+      stage.position(constrainStagePosition(stage.position()));
+      syncCanvasLayerDisplaySize();
       stage.batchDraw();
     }
     if (changed || refreshRulers) renderRulers();
@@ -637,10 +765,11 @@ function initMobilePanelMenu() {
   const isVisible = (element) => !!element && !element.hidden && element.getClientRects().length > 0;
   const getOpenModal = () => Array.from(document.querySelectorAll(".modal")).filter(isVisible).at(-1);
   const getOpenPortals = () => [
-    $("inspectorObjectMenu"), $("inspectorAppSettings"), $("leftAddObjectPopover"), $("customSelectMenu")
+    $("inspectorObjectMenu"), $("inspectorAppSettings"), $("leftAddObjectPopover"), $("objectSetsPopover"), $("customSelectMenu")
   ].filter(isVisible);
 
   const closePortals = () => {
+    window.dispatchEvent(new Event("glyph:close-object-sets"));
     if (typeof closeCustomSelect === "function") closeCustomSelect();
     closeInspectorObjectMenu({ restoreFocus: false });
     closeInspectorAppSettings({ restoreFocus: false });
@@ -714,17 +843,26 @@ function initMobilePanelMenu() {
     const modal = getOpenModal();
     const portals = getOpenPortals();
     // Let an overlaid dialog or menu handle Escape before the drawer itself.
+    if (event.key === "Escape" && event.target?.id === "fieldSearch") return;
     if (event.key === "Escape" && !modal && !portals.length) {
       event.preventDefault();
       setMenuOpen(false);
       return;
     }
     if (event.key !== "Tab") return;
+    // The template wizard owns its modal/portal focus order. Running both traps
+    // would advance twice for one key press while the mobile drawer is open.
+    if (modal?.id === "newTemplateModal") return;
     const selectMenu = $("customSelectMenu");
     const roots = modal ? [modal, ...(isVisible(selectMenu) ? [selectMenu] : [])] : [menu, ...portals];
     const focusable = [...new Set(roots.flatMap((root) => Array.from(root.querySelectorAll(
       "summary, button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]"
-    ))))].filter((element) => element.tabIndex >= 0 && !element.closest("[inert]") && isVisible(element));
+    ))))].filter((element) =>
+      element.tabIndex >= 0
+      && !element.closest("[inert]")
+      && !element.closest("details:not([open]) > :not(summary)")
+      && isVisible(element)
+    );
     if (!focusable.length) return;
     const index = focusable.indexOf(document.activeElement);
     const next = index < 0 ? (event.shiftKey ? focusable.length - 1 : 0)
@@ -793,8 +931,11 @@ function syncInspectorShell(selectedFields = null) {
   setInspectorContextVisibility(elInspectorTemplateContext, !hasSelection);
   elInspectorNoTemplate?.classList.toggle("hidden", hasTemplate || hasSelection);
   elInspectorTemplateSections?.classList.toggle("hidden", !hasTemplate || hasSelection);
-  elObjectAdvancedSection?.classList.toggle("hidden", !singleDataMatrix);
-  if (elObjectAdvancedSection) elObjectAdvancedSection.inert = !singleDataMatrix;
+  setInspectorContextVisibility(elObjectAdvancedSection, singleDataMatrix);
+  ["btnOpenOffsetsEditorCollapsed", "btnOpenHiddenFieldsEditorCollapsed", "btnTemplateTestDataCollapsed"].forEach((id) => {
+    const button = $(id);
+    if (button) button.disabled = !hasTemplate;
+  });
 
   let title = t("inspector.title");
   let subtitle = t("inspector.noTemplate");
@@ -810,18 +951,22 @@ function syncInspectorShell(selectedFields = null) {
 
   if (elInspectorTitle) elInspectorTitle.textContent = title;
   if (elInspectorSubtitle) elInspectorSubtitle.textContent = subtitle;
-  if (elInspectorCollapsedLabel) elInspectorCollapsedLabel.textContent = title;
 
   elBtnInspectorObjectMenu?.classList.toggle("hidden", !hasSelection);
   elBtnInspectorObjectMenu?.setAttribute("aria-expanded", String(!elInspectorObjectMenu?.classList.contains("hidden")));
+  $("btnInspectorObjectMenuCollapsed")?.classList.toggle("hidden", !hasSelection);
+  $("btnInspectorObjectMenuCollapsed")?.setAttribute("aria-expanded", String(!elInspectorObjectMenu?.classList.contains("hidden")));
   if (elBtnDelete) elBtnDelete.disabled = !hasSelection;
 
   if (elBtnInspectorTogglePrint) {
+    const hasPrinted = fields.some((field) => field.printed);
     const allPrinted = hasSelection && fields.every((field) => !!field.printed);
-    const mixed = hasSelection && fields.some((field) => !!field.printed !== allPrinted);
+    const mixed = hasPrinted && !allPrinted;
     elBtnInspectorTogglePrint.disabled = !hasSelection;
-    elBtnInspectorTogglePrint.dataset.nextPrinted = String(!allPrinted);
+    elBtnInspectorTogglePrint.dataset.nextPrinted = String(!hasPrinted);
     elBtnInspectorTogglePrint.setAttribute("aria-checked", mixed ? "mixed" : String(allPrinted));
+    const label = $("inspectorPrintLabel");
+    if (label) label.textContent = t(fields.length > 1 ? "field.printSelection" : "field.printOutput");
   }
 
   if (!hasSelection) closeInspectorObjectMenu({ restoreFocus: false });
@@ -852,6 +997,7 @@ function closeInspectorObjectMenu(options = {}) {
   if (!elInspectorObjectMenu || elInspectorObjectMenu.classList.contains("hidden")) return;
   elInspectorObjectMenu.classList.add("hidden");
   elBtnInspectorObjectMenu?.setAttribute("aria-expanded", "false");
+  $("btnInspectorObjectMenuCollapsed")?.setAttribute("aria-expanded", "false");
   inspectorObjectMenuReturnFocus?.setAttribute?.("aria-expanded", "false");
   if (options.restoreFocus !== false && inspectorObjectMenuReturnFocus?.isConnected) {
     inspectorObjectMenuReturnFocus.focus({ preventScroll: true });
@@ -865,6 +1011,7 @@ function openInspectorObjectMenuAt(x = null, y = null, returnFocus = null, ancho
   inspectorObjectMenuReturnFocus = returnFocus || document.activeElement;
   elInspectorObjectMenu.classList.remove("hidden");
   elBtnInspectorObjectMenu?.setAttribute("aria-expanded", "true");
+  $("btnInspectorObjectMenuCollapsed")?.setAttribute("aria-expanded", "true");
   returnFocus?.setAttribute?.("aria-expanded", "true");
   positionInspectorPopover(elInspectorObjectMenu, {
     x: Number.isFinite(x) ? x : undefined,
@@ -879,30 +1026,29 @@ function closeInspectorAppSettings(options = {}) {
   if (!elInspectorAppSettings || elInspectorAppSettings.classList.contains("hidden")) return;
   elInspectorAppSettings.classList.add("hidden");
   elBtnInspectorAppSettings?.setAttribute("aria-expanded", "false");
+  $("btnInspectorAppSettingsCollapsed")?.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false && inspectorAppSettingsReturnFocus?.isConnected) {
     inspectorAppSettingsReturnFocus.focus({ preventScroll: true });
   }
   inspectorAppSettingsReturnFocus = null;
 }
 
-function openInspectorAppSettings() {
+function openInspectorAppSettings(trigger = elBtnInspectorAppSettings) {
   if (!elInspectorAppSettings) return false;
   closeInspectorObjectMenu({ restoreFocus: false });
-  inspectorAppSettingsReturnFocus = elBtnInspectorAppSettings || document.activeElement;
+  inspectorAppSettingsReturnFocus = trigger || document.activeElement;
   elInspectorAppSettings.classList.remove("hidden");
   elBtnInspectorAppSettings?.setAttribute("aria-expanded", "true");
-  positionInspectorPopover(elInspectorAppSettings, { anchor: elBtnInspectorAppSettings });
-  requestAnimationFrame(() => {
-    const focusTarget = elInspectorAppSettings.querySelector(".customSelect__button, button, input, select:not(.customSelect__native)");
-    focusTarget?.focus();
-  });
+  $("btnInspectorAppSettingsCollapsed")?.setAttribute("aria-expanded", "true");
+  positionInspectorPopover(elInspectorAppSettings, { anchor: trigger });
+  elInspectorAppSettings.focus({ preventScroll: true });
   return true;
 }
 
 function toggleSelectedFieldsPrintOutput() {
   const fields = getInspectorSelectedFields();
   if (!fields.length) return false;
-  const nextPrinted = !fields.every((field) => !!field.printed);
+  const nextPrinted = !fields.some((field) => field.printed);
   pushHistory();
   fields.forEach((field) => {
     field.printed = nextPrinted;
@@ -933,41 +1079,120 @@ function persistInspectorCollapsedPreference() {
   }
 }
 
-function applyInspectorCollapsedState() {
+function afterPanelLayoutTransition(app, isCurrent, onSettled, fadingElements = []) {
+  const finish = () => {
+    if (!isCurrent()) return;
+    const transitions = (app?.getAnimations?.() || []).filter((animation) =>
+      animation.transitionProperty === "grid-template-columns" && animation.playState !== "finished"
+    );
+    fadingElements.forEach((element) => {
+      transitions.push(...(element?.getAnimations?.() || []).filter((animation) =>
+        animation.transitionProperty === "opacity" && animation.playState !== "finished"
+      ));
+    });
+    if (transitions.length) {
+      // Another panel toggle can replace the transition while it is running.
+      Promise.allSettled(transitions.map((animation) => animation.finished)).then(finish);
+      return;
+    }
+    onSettled();
+  };
+  finish();
+}
+
+function applyInspectorCollapsedState(options = {}) {
+  const revision = ++inspectorCollapseRevision;
   const collapsed = inspectorCollapsedPreference && isInspectorCollapseAvailable();
+  const collapsedActions = $("inspectorCollapsedActions");
+  const collapsedEditors = $("inspectorCollapsedEditors");
+  const body = $("inspectorBody");
+  const app = document.querySelector(".app");
+  elInspectorPanel?.classList.remove("inspector--compactReady");
+  elInspectorPanel?.classList.add("inspector--contentTransition");
+  if (body) {
+    body.inert = true;
+    body.setAttribute("aria-hidden", "true");
+  }
+  const setCompactControlsAccessible = (visible) => {
+    [collapsedActions, collapsedEditors].forEach((element) => {
+      if (!element) return;
+      element.inert = !visible;
+      element.setAttribute("aria-hidden", String(!visible));
+    });
+  };
+  setCompactControlsAccessible(false);
   elInspectorPanel?.classList.toggle("inspector--collapsed", collapsed);
   elInspectorPanel?.setAttribute("data-collapsed", String(collapsed));
-  document.querySelector(".app")?.classList.toggle("app--inspectorCollapsed", collapsed);
+  app?.classList.toggle("app--inspectorCollapsed", collapsed);
   if (elInspectorExpanded) elInspectorExpanded.inert = collapsed;
   elBtnInspectorCollapse?.setAttribute("aria-expanded", String(!collapsed));
   elBtnInspectorExpand?.setAttribute("aria-expanded", String(!collapsed));
-  if (collapsed) {
-    closeInspectorObjectMenu({ restoreFocus: false });
-    closeInspectorAppSettings({ restoreFocus: false });
-  }
+  closeInspectorObjectMenu({ restoreFocus: false });
+  closeInspectorAppSettings({ restoreFocus: false });
   refreshCanvasSizeAfterPanelMove();
+
+  if (options.focus) {
+    requestAnimationFrame(() => {
+      if (revision !== inspectorCollapseRevision) return;
+      (collapsed ? elBtnInspectorExpand : elBtnInspectorCollapse)?.focus({ preventScroll: true });
+    });
+  }
+  afterPanelLayoutTransition(app,
+    () => revision === inspectorCollapseRevision && elInspectorPanel?.isConnected,
+    () => {
+      if (!collapsed) {
+        elInspectorPanel.classList.remove("inspector--contentTransition");
+        if (body) {
+          body.inert = false;
+          body.setAttribute("aria-hidden", "false");
+        }
+        return;
+      }
+      elInspectorPanel.classList.add("inspector--compactReady");
+      setCompactControlsAccessible(true);
+    }, [body, collapsedActions, collapsedEditors]);
 }
 
 function setInspectorCollapsed(collapsed) {
   inspectorCollapsedPreference = !!collapsed;
   persistInspectorCollapsedPreference();
-  applyInspectorCollapsedState();
-  if (!inspectorCollapsedPreference) {
-    requestAnimationFrame(() => elBtnInspectorCollapse?.focus({ preventScroll: true }));
-  }
+  applyInspectorCollapsedState({ focus: true });
 }
 
 function initInspectorUi() {
   inspectorCollapsedPreference = readInspectorCollapsedPreference();
+  initInspectorSections();
 
   elBtnInspectorCollapse?.addEventListener("click", () => setInspectorCollapsed(true));
   elBtnInspectorExpand?.addEventListener("click", () => setInspectorCollapsed(false));
+  document.querySelectorAll("[data-inspector-editor-target]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const targetId = button.dataset.inspectorEditorTarget;
+      if (targetId === "btnOpenDataMatrixEditor" && state.xmlDoc) {
+        const selected = getSelectedFields();
+        const isDataMatrix = (field) => field.fldType === "Barcode" && !!field.barcode?.dataMatrix;
+        const field = selected.find(isDataMatrix) || state.fields.find(isDataMatrix);
+        if (field && (selected.length !== 1 || selected[0] !== field)) {
+          setSelectedNames([field.name], field.name);
+        }
+      }
+      $(targetId)?.click();
+    });
+  });
   elBtnInspectorObjectMenu?.addEventListener("click", () => {
     if (elInspectorObjectMenu?.classList.contains("hidden")) openInspectorObjectMenuAt(null, null, elBtnInspectorObjectMenu);
     else closeInspectorObjectMenu();
   });
   elBtnInspectorAppSettings?.addEventListener("click", () => {
     if (elInspectorAppSettings?.classList.contains("hidden")) openInspectorAppSettings();
+    else closeInspectorAppSettings();
+  });
+  $("btnInspectorObjectMenuCollapsed")?.addEventListener("click", (event) => {
+    if (elInspectorObjectMenu?.classList.contains("hidden")) openInspectorObjectMenuAt(null, null, event.currentTarget);
+    else closeInspectorObjectMenu();
+  });
+  $("btnInspectorAppSettingsCollapsed")?.addEventListener("click", (event) => {
+    if (elInspectorAppSettings?.classList.contains("hidden")) openInspectorAppSettings(event.currentTarget);
     else closeInspectorAppSettings();
   });
   elBtnInspectorTogglePrint?.addEventListener("click", () => toggleSelectedFieldsPrintOutput());
@@ -996,12 +1221,14 @@ function initInspectorUi() {
   document.addEventListener("pointerdown", (event) => {
     if (!elInspectorObjectMenu?.classList.contains("hidden") &&
         !elInspectorObjectMenu.contains(event.target) &&
-        !elBtnInspectorObjectMenu?.contains(event.target)) {
+        !elBtnInspectorObjectMenu?.contains(event.target) &&
+        !$("btnInspectorObjectMenuCollapsed")?.contains(event.target)) {
       closeInspectorObjectMenu({ restoreFocus: false });
     }
     if (!elInspectorAppSettings?.classList.contains("hidden") &&
         !elInspectorAppSettings.contains(event.target) &&
-        !elBtnInspectorAppSettings?.contains(event.target)) {
+        !elBtnInspectorAppSettings?.contains(event.target) &&
+        !$("btnInspectorAppSettingsCollapsed")?.contains(event.target)) {
       closeInspectorAppSettings({ restoreFocus: false });
     }
   });
@@ -1044,26 +1271,51 @@ function persistLeftPanelCollapsedPreference() {
 }
 
 function syncLeftPanelSearchQueryState() {
-  const hasQuery = !!String(elSearch?.value || "").trim();
+  const hasQuery = String(elSearch?.value || "").length > 0;
   [elBtnToggleFieldSearch, elBtnToggleFieldSearchCollapsed].forEach((button) => {
-    button?.classList.toggle("leftPanel__searchButton--active", leftPanelSearchOpen || hasQuery);
+    button?.classList.toggle("leftPanel__searchButton--active", leftPanelSearchOpen);
   });
+  if (elBtnCloseFieldSearch) {
+    elBtnCloseFieldSearch.hidden = !leftPanelSearchOpen || !hasQuery;
+    elBtnCloseFieldSearch.tabIndex = leftPanelSearchOpen && hasQuery ? 0 : -1;
+  }
+}
+
+function clearLeftPanelSearch() {
+  if (!elSearch) return;
+  elSearch.value = "";
+  syncLeftPanelSearchQueryState();
+  renderFieldLists();
+  elSearch.focus({ preventScroll: true });
+}
+
+function animateLeftPanelSearchIcon() {
+  const icon = elBtnToggleFieldSearch?.querySelector(".btnIcon");
+  if (!icon?.animate) return;
+  const initialTransform = getComputedStyle(icon).transform;
+  icon.getAnimations().filter((animation) => animation.id === "field-search-press").forEach((animation) => animation.cancel());
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  icon.animate([
+    { transform: initialTransform },
+    { transform: "scale(0.9)", offset: 0.35 },
+    { transform: "none" },
+  ], { id: "field-search-press", duration: 220, easing: "ease-in-out" });
 }
 
 function setLeftPanelSearchOpen(open, options = {}) {
   if (!elLeftPanelSearch || !elSearch) return;
   leftPanelSearchOpen = !!open;
 
-  if (options.clear) {
+  if (!leftPanelSearchOpen || options.clear) {
+    const hadQuery = elSearch.value.length > 0;
     elSearch.value = "";
-    renderFieldLists();
+    if (hadQuery) renderFieldLists();
   }
 
   elLeftPanelSearch.classList.toggle("leftPanelSearch--open", leftPanelSearchOpen);
   elLeftPanelSearch.setAttribute("aria-hidden", String(!leftPanelSearchOpen));
   elLeftPanelSearch.inert = !leftPanelSearchOpen;
   elSearch.tabIndex = leftPanelSearchOpen ? 0 : -1;
-  if (elBtnCloseFieldSearch) elBtnCloseFieldSearch.tabIndex = leftPanelSearchOpen ? 0 : -1;
   [elBtnToggleFieldSearch, elBtnToggleFieldSearchCollapsed].forEach((button) => {
     button?.setAttribute("aria-expanded", String(leftPanelSearchOpen));
   });
@@ -1071,11 +1323,12 @@ function setLeftPanelSearchOpen(open, options = {}) {
 
   if (leftPanelSearchOpen && options.focus !== false) {
     requestAnimationFrame(() => {
+      if (!leftPanelSearchOpen) return;
       elSearch.focus({ preventScroll: true });
       elSearch.select();
     });
   } else if (!leftPanelSearchOpen && options.restoreFocus) {
-    requestAnimationFrame(() => elBtnToggleFieldSearch?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => { if (!leftPanelSearchOpen) elBtnToggleFieldSearch?.focus({ preventScroll: true }); });
   }
 }
 
@@ -1116,7 +1369,15 @@ function openLeftAddObjectPopover(anchor = elBtnAddObjectCollapsed) {
 }
 
 function applyLeftPanelCollapsedState() {
+  const revision = ++leftPanelCollapseRevision;
   const collapsed = leftPanelCollapsedPreference && isLeftPanelCollapseAvailable();
+  const list = $("fieldsList");
+  elLeftPanel?.classList.add("leftPanel--listTransition");
+  if (list) {
+    list.inert = true;
+    list.setAttribute("aria-hidden", "true");
+  }
+  elLeftPanel?.classList.remove("leftPanel--compactReady");
   elLeftPanel?.classList.toggle("leftPanel--collapsed", collapsed);
   elLeftPanel?.setAttribute("data-collapsed", String(collapsed));
   const app = document.querySelector(".app");
@@ -1125,10 +1386,10 @@ function applyLeftPanelCollapsedState() {
 
   if (elLeftPanelExpanded) elLeftPanelExpanded.inert = collapsed;
   if (elLeftPanelCollapsedActions) {
-    elLeftPanelCollapsedActions.inert = !collapsed;
-    elLeftPanelCollapsedActions.setAttribute("aria-hidden", String(!collapsed));
+    elLeftPanelCollapsedActions.inert = true;
+    elLeftPanelCollapsedActions.setAttribute("aria-hidden", "true");
     elLeftPanelCollapsedActions.querySelectorAll("button").forEach((button) => {
-      button.tabIndex = collapsed ? 0 : -1;
+      button.tabIndex = -1;
     });
   }
 
@@ -1146,6 +1407,23 @@ function applyLeftPanelCollapsedState() {
     closeLeftAddObjectPopover({ restoreFocus: false });
   }
   refreshCanvasSizeAfterPanelMove();
+  afterPanelLayoutTransition(app,
+    () => revision === leftPanelCollapseRevision && elLeftPanel?.isConnected,
+    () => {
+      // Change row geometry only after both the list fade and panel width settle.
+      elLeftPanel.classList.toggle("leftPanel--compactList", collapsed);
+      elLeftPanel.classList.remove("leftPanel--listTransition");
+      if (list) {
+        list.inert = false;
+        list.setAttribute("aria-hidden", "false");
+      }
+      if (!collapsed) return;
+      elLeftPanel.classList.add("leftPanel--compactReady");
+      if (!elLeftPanelCollapsedActions) return;
+      elLeftPanelCollapsedActions.inert = false;
+      elLeftPanelCollapsedActions.setAttribute("aria-hidden", "false");
+      elLeftPanelCollapsedActions.querySelectorAll("button").forEach((button) => { button.tabIndex = 0; });
+    }, [list]);
 }
 
 function setLeftPanelCollapsed(collapsed, options = {}) {
@@ -1154,10 +1432,11 @@ function setLeftPanelCollapsed(collapsed, options = {}) {
   applyLeftPanelCollapsedState();
 
   if (options.focus === false) return;
+  const revision = leftPanelCollapseRevision;
   const target = leftPanelCollapsedPreference && isLeftPanelCollapseAvailable()
     ? elBtnExpandLeftPanel
     : elBtnCollapseLeftPanel;
-  requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+  requestAnimationFrame(() => { if (revision === leftPanelCollapseRevision) target?.focus({ preventScroll: true }); });
 }
 
 function initLeftPanelUi() {
@@ -1174,14 +1453,16 @@ function initLeftPanelUi() {
   });
 
   elBtnToggleFieldSearch?.addEventListener("click", () => {
+    animateLeftPanelSearchIcon();
     setLeftPanelSearchOpen(!leftPanelSearchOpen, { focus: true, restoreFocus: true });
   });
   elBtnToggleFieldSearchCollapsed?.addEventListener("click", () => {
     setLeftPanelCollapsed(false, { focus: false });
+    animateLeftPanelSearchIcon();
     requestAnimationFrame(() => setLeftPanelSearchOpen(true, { focus: true }));
   });
   elBtnCloseFieldSearch?.addEventListener("click", () => {
-    setLeftPanelSearchOpen(false, { clear: true, restoreFocus: true });
+    clearLeftPanelSearch();
   });
   elBtnCollapseLeftPanel?.addEventListener("click", () => setLeftPanelCollapsed(true));
   elBtnExpandLeftPanel?.addEventListener("click", () => setLeftPanelCollapsed(false));
@@ -1211,10 +1492,6 @@ function initLeftPanelUi() {
       event.preventDefault();
       closeLeftAddObjectPopover();
       return;
-    }
-    if (leftPanelSearchOpen) {
-      event.preventDefault();
-      setLeftPanelSearchOpen(false, { restoreFocus: true });
     }
   });
   window.addEventListener("resize", () => requestAnimationFrame(positionLeftAddObjectPopover));
@@ -1395,6 +1672,7 @@ function initUI() {
     if (e.target?.dataset?.modalClose === "1") closeNewTemplateModal();
   });
   $("btnCancelDataMatrix")?.addEventListener("click", () => closeDataMatrixModal());
+  $("btnCloseDataMatrix")?.addEventListener("click", () => closeDataMatrixModal());
   elBtnConfirmDataMatrix?.addEventListener("click", () => confirmDataMatrixModal());
   elDataMatrixModal?.addEventListener("click", (e) => {
     if (e.target?.dataset?.modalClose === "1") closeDataMatrixModal();
@@ -1432,7 +1710,55 @@ function initUI() {
   elTextFieldModal?.querySelectorAll("[data-text-preset-value]").forEach((select) => {
     select.addEventListener("change", () => syncTextFieldModalControls());
   });
+  elTextFieldModal?.querySelectorAll("[data-text-preset-row]").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      // Native labels own their click, and the embedded select owns its menu.
+      if (event.target.closest("label, input, select, button, .customSelect")) return;
+      const checkbox = row.querySelector("[data-text-preset]");
+      if (checkbox && !checkbox.disabled) checkbox.click();
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.target.closest("select, button, .customSelect")) return;
+      const checkbox = row.querySelector("[data-text-preset]");
+      if (!checkbox || checkbox.disabled) return;
+      event.preventDefault();
+      checkbox.click();
+    });
+  });
+  elTextFieldModal?.addEventListener("keydown", (event) => {
+    if (!["Enter", " ", "ArrowDown"].includes(event.key) ||
+        !event.target.matches(".textPresetCard__variantRow .customSelect__button")) return;
+    // The shared select opens its portal in the button's key handler first.
+    const menu = $("customSelectMenu");
+    if (menu && !menu.hidden) {
+      (menu.querySelector('[aria-selected="true"]') || menu.querySelector(".customSelectOption"))?.focus();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (typeof activeCustomSelect === "undefined" ||
+        !activeCustomSelect?.selectEl?.closest("#textFieldModal") ||
+        !event.target.closest("#customSelectMenu")) return;
+    const select = activeCustomSelect.selectEl;
+    const options = Array.from($("customSelectMenu").querySelectorAll(".customSelectOption"));
+    const index = options.indexOf(document.activeElement);
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
+        : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+      options[next]?.focus();
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      document.activeElement?.click();
+      select._customSelectButton?.focus();
+    } else if (event.key === "Tab") {
+      closeCustomSelect();
+      select._customSelectButton?.focus();
+    }
+  });
   elBtnCloseNotification?.addEventListener("click", () => closeNotificationModal());
+  document.querySelectorAll("[data-modal-dismiss]").forEach((button) => {
+    button.addEventListener("click", () => $(button.dataset.modalDismiss)?.click());
+  });
   elNotificationModal?.addEventListener("click", (e) => {
     if (e.target?.dataset?.modalClose === "1") closeNotificationModal();
   });
@@ -1456,11 +1782,11 @@ function initUI() {
   document.querySelectorAll("[data-editor-modal-close]").forEach((backdrop) => {
     backdrop.addEventListener("click", () => closeAdvancedEditorModal(backdrop.dataset.editorModalClose));
   });
-  elZoomRange.addEventListener("input", () => setZoom(parseInt(String(elZoomRange.value), 10)));
+  elZoomRange.addEventListener("input", () => queueCanvasZoom(elZoomRange.valueAsNumber));
   syncZoomSliderUI();
-  $("zoomIn").addEventListener("click", () => setZoom(clamp(25, 400, zoomPct + 10)));
-  $("zoomOut").addEventListener("click", () => setZoom(clamp(25, 400, zoomPct - 10)));
-  elZoomLabel.addEventListener("click", () => setZoom(100));
+  $("zoomIn").addEventListener("click", () => queueCanvasZoom(Math.round(canvasZoomTarget ?? zoomPct) + 10, true));
+  $("zoomOut").addEventListener("click", () => queueCanvasZoom(Math.round(canvasZoomTarget ?? zoomPct) - 10, true));
+  elZoomLabel.addEventListener("click", () => queueCanvasZoom(100, true));
   elBtnPanMode?.addEventListener("click", () => setMobilePanMode(!isMobilePanMode));
 
   const mobilePanQuery = window.matchMedia?.("(max-width: 960px)");
@@ -1472,6 +1798,16 @@ function initUI() {
   else mobilePanQuery?.addListener?.(syncMobilePanAvailability);
   syncMobilePanAvailability();
 
+  const printerDots = document.getElementById("printerDots");
+  if (printerDots) {
+    try { showPrinterDots = localStorage.getItem("glyphXml.printerDots") === "1"; } catch {}
+    printerDots.checked = showPrinterDots;
+    printerDots.addEventListener("change", () => {
+      showPrinterDots = printerDots.checked;
+      try { localStorage.setItem("glyphXml.printerDots", showPrinterDots ? "1" : "0"); } catch {}
+      renderAll();
+    });
+  }
   elToggleGrid.addEventListener("change", () => {
     renderGrid();
     if (typeof schedulePersistActiveTemplateTab === "function") schedulePersistActiveTemplateTab();
@@ -1518,9 +1854,27 @@ function initUI() {
   if (typeof syncTextFieldModalControls === "function") syncTextFieldModalControls();
   if (typeof syncDataMatrixModalControls === "function") syncDataMatrixModalControls();
 
-  elSearch.addEventListener("input", () => {
+  let fieldSearchComposing = false;
+  elSearch.addEventListener("compositionstart", () => { fieldSearchComposing = true; });
+  elSearch.addEventListener("compositionend", () => {
+    fieldSearchComposing = false;
     syncLeftPanelSearchQueryState();
     renderFieldLists();
+  });
+  elSearch.addEventListener("input", (event) => {
+    syncLeftPanelSearchQueryState();
+    if (fieldSearchComposing || event.isComposing) return;
+    renderFieldLists();
+  });
+  elSearch.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    // Keep Escape local even during IME, while leaving its native composition
+    // cancellation intact. It must not also dismiss the drawer or canvas tool.
+    event.stopPropagation();
+    if (fieldSearchComposing || event.isComposing) return;
+    event.preventDefault();
+    if (elSearch.value.length) clearLeftPanelSearch();
+    else setLeftPanelSearchOpen(false, { restoreFocus: true });
   });
   elFieldFilterButtons.forEach((button, buttonIndex) => {
     button.addEventListener("click", () => {
@@ -1563,6 +1917,13 @@ function initUI() {
     toolButtonId: "addCounterText"
   }));
   $("addDataMatrix").addEventListener("click", () => openDataMatrixModal());
+  $("addQr")?.addEventListener("click", () => beginCanvasPlacement({
+    kind: "field", fldType: "Barcode", toolButtonId: "addQr", options: { barcodeType: "QR" }
+  }));
+  $("addCode128")?.addEventListener("click", () => beginCanvasPlacement({
+    kind: "field", fldType: "Barcode", toolButtonId: "addCode128",
+    options: { barcodeType: "Code128", value: "12345678" }
+  }));
 
   $("btnShowHiddenOnCanvas").addEventListener("click", () => {
     state.showHiddenOnCanvas = !state.showHiddenOnCanvas;
@@ -1615,8 +1976,8 @@ function initUI() {
   });
 
   updateHiddenCanvasToggleButton();
-  elStatusLeft.textContent = t("status.openFile");
-  elStatusRight.textContent = "-";
+  renderStatusSelection();
+  updateStatusCursor(null);
   syncPrecisionMoveControls();
 }
 
@@ -1680,6 +2041,7 @@ function closeNotificationModal() {
 function openDocumentationModal(documentName) {
   if (!elDocumentationModal) return;
   const showChangelog = documentName === "changelog";
+  window.dispatchEvent(new CustomEvent("glyph:documentation-changed", { detail: showChangelog ? "changelog" : "functionality" }));
   elFunctionalityDocument?.classList.toggle("hidden", showChangelog);
   elChangelogDocument?.classList.toggle("hidden", !showChangelog);
   if (elDocumentationModalTitle) {
@@ -1696,13 +2058,14 @@ function openDocumentationModal(documentName) {
 
 function closeDocumentationModal() {
   if (!elDocumentationModal) return;
+  window.dispatchEvent(new CustomEvent("glyph:documentation-changed", { detail: null }));
   elDocumentationModal.classList.add("hidden");
   elDocumentationModal.setAttribute("aria-hidden", "true");
   document.body.classList.remove("modal-open");
 }
 
 function getAdvancedEditorModal(kind) {
-  if (kind === "datamatrix") return elDataMatrixEditorModal;
+  if (kind === "datamatrix" || kind === "code128") return elDataMatrixEditorModal;
   if (kind === "offsets") return elOffsetsEditorModal;
   if (kind === "hidden") return elHiddenFieldsEditorModal;
   return null;
@@ -1713,7 +2076,10 @@ function getOpenAdvancedEditorModal() {
     .find((modal) => modal && !modal.classList.contains("hidden")) ?? null;
 }
 
-function openAdvancedEditorModal(kind) {
+let offsetsEditorFieldName = null;
+let code128SourceEditor = null;
+
+function openAdvancedEditorModal(kind, sourceFieldName = null) {
   if (!state.xmlDoc) {
     openNotificationModal(t("dialog.notification.openFileFirst"));
     return;
@@ -1722,33 +2088,50 @@ function openAdvancedEditorModal(kind) {
   const modal = getAdvancedEditorModal(kind);
   if (!modal) return;
 
-  if (kind === "datamatrix") {
-    const selectedFields = getSelectedFields();
-    const selectedDataMatrix = selectedFields.length === 1 &&
-      selectedFields[0].fldType === "Barcode" &&
-      selectedFields[0].barcode?.dataMatrix;
-    if (!selectedDataMatrix) return;
+  if (kind === "code128") {
+    const field = state.fieldByName.get(sourceFieldName);
+    if (!field?.barcode?.code128 || !canEditCode128Data(field)) return;
+    code128SourceEditor = { fieldName: field.name, tabId: getActiveTemplateTab()?.id, draft: false };
+  } else if (kind === "datamatrix") {
+    code128SourceEditor = null;
   }
-
+  if (kind === "offsets") offsetsEditorFieldName = sourceFieldName;
   renderAll();
   modal.classList.remove("hidden");
   modal.setAttribute("aria-hidden", "false");
   document.body.classList.add("modal-open");
+  if (kind === "offsets") {
+    elOffsetsEditor.querySelector('.dateOffsetItem[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }
 
-  const closeButton = kind === "datamatrix"
+  const closeButton = modal === elDataMatrixEditorModal
     ? elBtnCloseDataMatrixEditor
     : kind === "offsets"
       ? elBtnCloseOffsetsEditor
       : elBtnCloseHiddenFieldsEditor;
-  window.setTimeout(() => closeButton?.focus(), 0);
+  window.setTimeout(() => {
+    if (!modal.classList.contains("hidden")) closeButton?.focus();
+  }, 0);
 }
 
 function closeAdvancedEditorModal(kind = null) {
   const modal = kind ? getAdvancedEditorModal(kind) : getOpenAdvancedEditorModal();
   if (!modal) return;
+  const sourceEditor = modal === elDataMatrixEditorModal ? code128SourceEditor : null;
+  if (sourceEditor) code128SourceEditor = null;
+  if (modal === elOffsetsEditorModal) offsetsEditorFieldName = null;
   modal.classList.add("hidden");
   modal.setAttribute("aria-hidden", "true");
   document.body.classList.toggle("modal-open", Boolean(document.querySelector(".modal:not(.hidden)")));
+  if (sourceEditor && sourceEditor.fieldName === state.selectedName && sourceEditor.tabId === getActiveTemplateTab()?.id) {
+    const action = $("btnOpenCode128Editor");
+    const opener = action?.getClientRects().length && !action.closest("[inert]") ? action
+      : elPropsPanel.querySelector("[data-code128-mode]")?._customSelectButton;
+    opener?.focus({ preventScroll: true });
+  } else if (modal === elDataMatrixEditorModal && !sourceEditor) {
+    const mode = elPropsPanel.querySelector("[data-datamatrix-mode]");
+    if (mode) enhanceSelectControl(mode)._customSelectButton?.focus({ preventScroll: true });
+  }
 }
 
 function getPrecisionMoveButtons() {
@@ -1874,16 +2257,77 @@ function syncZoomSliderUI() {
   elZoomRange.setAttribute("aria-valuetext", `${elZoomRange.value}%`);
 }
 
+let canvasZoomTarget = null;
+let canvasZoomFrame = null;
+let canvasZoomAnimation = null;
+
+function handleCanvasZoomWheel(event) {
+  if (!event.ctrlKey) return;
+  event.preventDefault();
+  const mode = event.deltaMode;
+  const delta = event.deltaY;
+  if (!delta) return;
+  // A typical detent is 100 pixels or three lines. Preserve smaller deltas.
+  const pointsPerUnit = mode === 1 ? 10 / 3 : mode === 2 ? 10 : 0.1;
+  queueCanvasZoom((canvasZoomTarget ?? zoomPct) - delta * pointsPerUnit, true);
+}
+
+function queueCanvasZoom(pct, animate = false) {
+  if (!Number.isFinite(pct)) return;
+  canvasZoomTarget = clamp(25, 400, pct);
+  if (animate && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    canvasZoomAnimation ??= { pct: zoomPct, time: performance.now() };
+  } else {
+    canvasZoomAnimation = null;
+  }
+  if (canvasZoomFrame === null) canvasZoomFrame = requestAnimationFrame(applyQueuedCanvasZoom);
+}
+
+function applyQueuedCanvasZoom(time) {
+  canvasZoomFrame = null;
+  if (isCanvasTransformInProgress() || Konva.isDragging() || isPanning) {
+    if (canvasZoomAnimation) canvasZoomAnimation.time = time;
+    canvasZoomFrame = requestAnimationFrame(applyQueuedCanvasZoom);
+    return;
+  }
+  const target = Math.round(canvasZoomTarget);
+  let next = target;
+  if (canvasZoomAnimation && target !== zoomPct) {
+    const animation = canvasZoomAnimation;
+    const elapsed = Math.max(0, time - animation.time);
+    animation.pct += (target - animation.pct) * (1 - Math.exp(-elapsed / 38));
+    animation.time = time;
+    next = Math.round(animation.pct);
+  }
+  if (next !== zoomPct) applyCanvasZoom(next, true);
+  if (next === target) canvasZoomAnimation = null;
+  else canvasZoomFrame = requestAnimationFrame(applyQueuedCanvasZoom);
+}
+
+function cancelCanvasZoom() {
+  if (canvasZoomFrame !== null) cancelAnimationFrame(canvasZoomFrame);
+  canvasZoomFrame = null;
+  canvasZoomTarget = null;
+  canvasZoomAnimation = null;
+}
+
 function setZoom(pct) {
+  cancelCanvasZoom();
+  applyCanvasZoom(pct);
+}
+
+function applyCanvasZoom(pct, viewOnly = false) {
+  const zoomRatio = viewOnly ? pct / zoomPct : 1;
   zoomPct = pct;
   elZoomRange.value = String(pct);
   elZoomLabel.textContent = `${pct}%`;
   syncZoomSliderUI();
+  if (stage) stage.position(constrainStagePosition(stage.position()));
 
   renderGrid();
-  renderObjects();
+  const reusedObjects = renderObjects(undefined, { zoomRatio });
   renderRulers();
-  renderUI();
+  renderUI({ refreshTransformOnly: reusedObjects === true });
   if (typeof schedulePersistActiveTemplateTab === "function") schedulePersistActiveTemplateTab();
 }
 
@@ -1912,15 +2356,14 @@ function syncPendingCanvasPlacementUI() {
     button.setAttribute("aria-pressed", String(isPending));
   });
   elCanvasHost?.classList.toggle("canvasHost--placing", !!pendingCanvasPlacement);
-  if (pendingCanvasPlacement && elStatusLeft) {
-    elStatusLeft.textContent = t("placement.hint");
-  }
+  renderStatusSelection();
 }
 
 function clearPendingCanvasPlacement(options = {}) {
   if (!pendingCanvasPlacement) return false;
   const cancelledRequest = pendingCanvasPlacement;
   pendingCanvasPlacement = null;
+  if (typeof stopPlacementPointerPreview === "function") stopPlacementPointerPreview();
   syncPendingCanvasPlacementUI();
   if (options.restoreStatus !== false && typeof renderSelectionPanels === "function") {
     renderSelectionPanels();
@@ -2005,6 +2448,7 @@ function tryCommitPendingCanvasPlacement(e, inputType) {
     },
     snapEnabled: !!elToggleSnap?.checked
   });
+  if (typeof primePlacementPointerPreviewForCommit === "function") primePlacementPointerPreviewForCommit(request);
   clearPendingCanvasPlacement({ restoreStatus: false, reason: "committed" });
   commitCanvasPlacement(request, position);
   return true;

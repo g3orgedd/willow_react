@@ -33,6 +33,8 @@ function loadGeometryApi() {
   context.globalThis = context;
   vm.createContext(context);
   const filename = path.join(__dirname, '..', 'public', 'modules', '30-rendering.js');
+  const graphicFilename = path.join(__dirname, '..', 'public', 'modules', '08-image-preview.js');
+  vm.runInContext(fs.readFileSync(graphicFilename, 'utf8'), context, { filename: graphicFilename });
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   return context;
 }
@@ -264,6 +266,37 @@ test('group movement preserves spacing and stops at the furthest printed edge', 
     JSON.parse(JSON.stringify(api.constrainFieldsMovementDeltaInternal([hidden], 250, 300))),
     { x: 250, y: 300 }
   );
+});
+
+test('dragging a group reuses its measured movement limits through every pointer event', () => {
+  const api = loadGeometryApi();
+  const fields = [
+    dataMatrixField('left', { x: 100, y: 120, w: 200, h: 300 }, true, 90),
+    textFieldWithSelection('right', { x: 1800, y: 400, w: 100, h: 200 }, { x: -3, y: 0, w: 75, h: 30 }),
+    dataMatrixField('hidden', { x: 8000, y: 8500, w: 600, h: 100 }, false),
+  ];
+  fields.forEach(field => {
+    field._konva = { ...field._konva, getLayer: () => ({}), x: () => field.geom.x * 0.12, y: () => field.geom.y * 0.12 };
+  });
+  api.state.fieldByName = new Map(fields.map(field => [field.name, field]));
+  Object.assign(api, {
+    isMobilePanMode: false, elToggleSnap: { checked: false }, elToggleAlign: { checked: false },
+    getSelectedFields: () => fields, getStageLocalPointerPosition: () => ({ x: 0, y: 0 }),
+    getUnionClientRect: () => ({ x: 0, y: 0, width: 120, height: 48 }), clearAlignmentGuides() {},
+  });
+  const deltas = [[-5000, -5000], [-10, -5], [0, 0], [52, 33], [5000, 5000]];
+  const expected = deltas.map(([x, y]) => api.constrainFieldsMovementDeltaInternal(fields, x, y));
+  assert.equal(api.beginMultiFieldDrag('left'), true);
+  const drag = vm.runInContext('multiFieldDragState', api);
+  let remeasured = 0;
+  const measure = api.getFieldRenderedBoundsInternal;
+  api.getFieldRenderedBoundsInternal = (...args) => { remeasured++; return measure(...args); };
+  deltas.forEach(([x, y], i) => {
+    const result = api.resolveMultiDragDelta(x * 0.12, y * 0.12, drag);
+    assert.equal(Math.round(result.dx / 0.12), expected[i].x);
+    assert.equal(Math.round(result.dy / 0.12), expected[i].y);
+  });
+  assert.equal(remeasured, 0, 'model bounds stay fixed throughout a translation');
 });
 
 test('used content size updates Image dimensions without changing the workspace', () => {
